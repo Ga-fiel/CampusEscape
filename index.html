@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>逃离校园</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #f4f1e6; }
+  body { font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; }
+  canvas#c { display: block; width: 100%; height: 100%; }
+  #coordinates { position: fixed; left: 18px; bottom: 14px; color: #1d2b6e;
+    font-size: 13px; font-variant-numeric: tabular-nums; pointer-events: none; }
+  #crosshair { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    color: #fff; font-size: 22px; text-shadow: 0 0 3px #000; pointer-events: none; }
+  #interaction { position: fixed; left: 50%; top: calc(50% + 28px); transform: translateX(-50%);
+    color: #111; font-size: 15px; text-shadow: 0 1px 3px #fff; pointer-events: none; }
+  #inventory { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+    display: flex; gap: 5px; padding: 6px; background: rgba(244,241,230,.88);
+    border: 2px solid #1d2b6e; border-radius: 7px; pointer-events: none; }
+  .inventory-slot { position: relative; width: 52px; height: 52px; border: 1px solid #8790ae;
+    border-radius: 4px; background: rgba(255,255,255,.5); color: #1d2b6e; }
+  .inventory-slot.selected { border: 2px solid #d89e25; background: #fff8dd; }
+  .inventory-slot .number { position: absolute; left: 4px; top: 2px; font-size: 11px; }
+  .inventory-slot .item { display: flex; align-items: center; justify-content: center;
+    height: 100%; padding: 10px 2px 2px; font-size: 12px; text-align: center; }
+  @media (max-width: 520px) { .inventory-slot { width: 9vw; height: 9vw; max-width: 44px; max-height: 44px; } }
+  #top-hud { position: fixed; inset: 14px clamp(8px, 3vw, 18px) auto; display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, .9fr); gap: 10px; align-items: start;
+    font-size: 13px; line-height: 1.5; pointer-events: none; }
+  .hud-column { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
+  .hud-column:last-child { align-items: flex-end; }
+  .hud-panel { max-width: 100%; padding: 5px 9px; border-radius: 5px;
+    background: #f4f1e6; color: #1d2b6e; overflow-wrap: anywhere; }
+  #objective { max-width: min(100%, 28rem); white-space: pre-wrap; }
+  #objective:empty, #route-progress:empty { display: none; }
+  #route-progress, #suspicion { font-variant-numeric: tabular-nums; }
+  #suspicion { font-weight: 700; text-align: right; }
+  /* 全局可疑度（0~100）：所有 NPC 的注意值、翻器材室、办公室起疑都会往里加。
+     一直显示在右上角，涨到 100 就是全校都盯着你。 */
+  #heat-wrap { width: 168px; padding: 4px 6px 5px; }
+  #heat-lab { display: flex; justify-content: space-between; font-size: 10px;
+    letter-spacing: 1px; opacity: .7; margin-bottom: 3px; }
+  #heat-bar { height: 8px; border: 1.5px solid #1d2b6e; border-radius: 2px;
+    background: rgba(244,241,230,.75); overflow: hidden; }
+  #heat-fill { height: 100%; width: 0%; background: #a01c28; transition: width .1s linear; }
+  #heat-wrap.warm #heat-fill { background: #d4641c; }
+  #heat-wrap.hot { border: 1.5px solid #a01c28; }
+  #heat-wrap.hot #heat-fill { background: #a01c28; }
+  /* 老师的注意值（0~100）：涨满就追杀。放在可疑度下面一条细条，
+     平时 0 就完全看不见，涨起来才显形。 */
+  #notice-wrap { width: 148px; padding: 4px 6px 5px; }
+  #notice-wrap.hide { display: none; }
+  #notice-lab { display: flex; justify-content: space-between; font-size: 10px;
+    letter-spacing: 1px; opacity: .7; margin-bottom: 3px; }
+  #notice-bar { height: 7px; border: 1.5px solid #1d2b6e; border-radius: 2px;
+    background: rgba(244,241,230,.75); overflow: hidden; }
+  #notice-fill { height: 100%; width: 0%; background: #a01c28; transition: width .1s linear; }
+  #notice-wrap.hot #notice-bar { border-color: #a01c28; }
+  #suspicion-notice { max-width: min(100%, 22rem); padding: 8px 10px; border: 1px solid #ffa994;
+    background: #4c1821; color: #fff7ed; white-space: pre-wrap; opacity: 0; }
+  #suspicion-notice.bump-anim { animation: noticeFade 4s ease-out; }
+  @keyframes noticeFade { 0%, 100% { opacity: 0; } 4%, 85% { opacity: 1; } }
+  /* 器材室翻找进度条：放在屏幕中间偏下，和物品栏错开。
+     平时 opacity:0 完全不占视觉，翻东西时才淡入。 */
+  #search { position: fixed; left: 50%; bottom: 104px; transform: translateX(-50%);
+    width: 230px; text-align: center; opacity: 0; transition: opacity .12s;
+    pointer-events: none; }
+  #search.on { opacity: 1; }
+  #search .lab { margin-bottom: 6px; font-size: 12px; letter-spacing: 2px;
+    color: #1d2b6e; text-shadow: 0 1px 2px #f4f1e6; }
+  #search-bar { height: 9px; border: 1.5px solid #1d2b6e; border-radius: 2px;
+    background: rgba(244,241,230,.75); overflow: hidden; }
+  #search-fill { height: 100%; width: 0%; background: #a01c28; transition: width .06s linear; }
+  /* NPC 说的话（"主任：快去快回……"）单独走这里，摆在屏幕正中央。
+     右上角那块 #suspicion-notice 只留游戏指示（目标、路线、检查点、翻找提示）。
+     两块分开的理由：台词是"人在跟你说话"，指示是"系统在告诉你下一步"，
+     混在同一行里，玩家分不清哪句要听、哪句要照做。 */
+  /* 不画框、不铺底色 —— 就一层字浮在画面正中央，和原来那版一样。
+     之前那版给了边框 + 纸色底 + 阴影，读起来像"又弹了一个窗口"，
+     而台词其实应该是"人在你面前说话"，越轻越好。 */
+  #speech { position: fixed; left: 50%; top: 40%; transform: translate(-50%, -50%);
+    max-width: min(760px, 82vw); text-align: center; white-space: pre-wrap;
+    color: #1d2b6e; opacity: 0; pointer-events: none; z-index: 15;
+    text-shadow: 0 0 6px #f4f1e6, 0 0 12px #f4f1e6, 0 1px 2px #f4f1e6; }
+  #speech .who { display: block; margin-bottom: 8px; font-size: 13px;
+    letter-spacing: 5px; color: #a01c28; }
+  #speech .say { display: block; font-size: 23px; line-height: 1.6; letter-spacing: 2px; }
+  #speech.bump-anim { animation: speechFade 3.4s ease-out; }
+  @keyframes speechFade {
+    0% { opacity: 0; }
+    7% { opacity: 1; }
+    84% { opacity: 1; }
+    100% { opacity: 0; } }
+  #bump-text { position: fixed; left: 50%; top: 42%; transform: translate(-50%, -50%);
+    font-size: 48px; font-weight: 700; color: #1d2b6e; opacity: 0; pointer-events: none; }
+  #bump-text.bump-anim { animation: bumpFade .9s ease-out; }
+  @keyframes bumpFade { 0% { opacity: 0; transform: translate(-50%,-50%) scale(.7); }
+    20% { opacity: 1; } 80% { opacity: 1; } 100% { opacity: 0; transform: translate(-50%,-50%) scale(1.05); } }
+  #dialogue { display: none; position: fixed; left: 50%; bottom: 46px; transform: translateX(-50%);
+    width: min(680px, 88vw); border: 2px solid #1d2b6e; border-radius: 5px;
+    background: rgba(255,255,255,.97); padding: 15px 20px 14px; color: #1d2b6e; z-index: 20;
+    box-shadow: 0 6px 0 rgba(29,43,110,.10); }
+  #dialogue.open { display: block; }
+  #dialogue .who { font-size: 12px; letter-spacing: 3px; color: #a01c28; }
+  #dialogue .say { margin-top: 6px; font-size: 16px; line-height: 1.6; white-space: pre-wrap; }
+  #dialogue-options { margin-top: 12px; display: flex; flex-direction: column; gap: 7px; }
+  #dialogue-options button { font: inherit; font-size: 14px; text-align: left; padding: 9px 12px;
+    border: 1.5px solid #1d2b6e; border-radius: 3px; background: #fff; color: #1d2b6e; cursor: pointer; }
+  #dialogue-options button:hover:not(:disabled) { background: #eef1ff; }
+  #dialogue-options button:disabled { opacity: .35; border-style: dashed; cursor: default; }
+  #dialogue-options button b { color: #a01c28; margin-right: 9px; }
+  #dialogue-options button i { font-style: normal; font-size: 11px; opacity: .5; margin-left: 8px; }
+  #dialogue-hint { margin-top: 10px; font-size: 11px; letter-spacing: 1px; opacity: .45; }
+  #dialogue button, #ending button { cursor: pointer; margin: 8px 8px 0 0; padding: 6px 16px; }
+  #ending { display: none; position: fixed; inset: 0; background: rgba(244,241,230,.96);
+    z-index: 30; align-items: center; justify-content: center; text-align: center; color: #1d2b6e; }
+  #ending.open { display: flex; }
+  #ending > div { width: min(90vw, 36rem); max-height: 90vh; overflow: auto; }
+  #ending-text { white-space: pre-wrap; overflow-wrap: anywhere;
+    font-size: clamp(18px, 4vw, 24px); line-height: 1.6; }
+  #start { position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 14px; padding: 16px;
+    background: rgba(244,241,230,.96); cursor: pointer; }
+  #start h1 { font-size: clamp(30px, 7vw, 44px); letter-spacing: .12em; color: #1d2b6e; font-weight: 700; }
+  #start p { font-size: 14px; color: #1d2b6e; line-height: 1.8; text-align: center; }
+  #start.hide { display: none; }
+  #err { position: absolute; left: 12px; bottom: 40px; max-width: 70%;
+    font-family: Consolas, monospace; font-size: 12px; color: #a01c28; white-space: pre-wrap; }
+  #map-overlay { position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+    flex-direction: column; gap: 12px; background: rgba(244,241,230,.96); z-index: 25; padding: 16px; }
+  #map-overlay.open { display: flex; }
+  #map-box { position: relative; width: min(92vw, 720px); }
+  #map-box svg { width: 100%; height: auto; display: block; background: #eef0e2;
+    border: 2px solid #1d2b6e; border-radius: 6px; }
+  #map-hint { font-size: 13px; color: #1d2b6e; }
+  .zone rect { fill: rgba(255,255,255,.55); stroke: #8790ae; stroke-width: .5; }
+  .zone text { font-size: 3.4px; fill: #1d2b6e; text-anchor: middle; font-weight: 600; }
+  .exit text { font-size: 2.9px; fill: #a01c28; text-anchor: middle; font-weight: 700; }
+  .exit circle { fill: #a01c28; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three/three.module.js",
+    "three/addons/": "./vendor/three/addons/"
+  }
+}
+</script>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="coordinates"></div>
+<div id="crosshair">+</div>
+<div id="interaction"></div>
+<div id="bump-text">peng！</div>
+<div id="speech" aria-live="polite" aria-atomic="true"><span class="who" id="speech-who"></span><span class="say" id="speech-say"></span></div>
+<div id="search">
+  <div class="lab" id="search-lab">翻找</div>
+  <div id="search-bar"><div id="search-fill"></div></div>
+</div>
+<div id="top-hud">
+  <div class="hud-column">
+    <div id="objective" class="hud-panel">目标：寻找离开校园的方法。</div>
+    <div id="route-progress" class="hud-panel"></div>
+    <div id="sports-hud" class="hud-panel" hidden></div>
+  </div>
+  <div class="hud-column">
+    <div id="suspicion" class="hud-panel">暂时没被发现</div>
+    <div id="heat-wrap" class="hud-panel">
+      <div id="heat-lab"><span>全局可疑度</span><span id="heat-num">0%</span></div>
+      <div id="heat-bar"><div id="heat-fill"></div></div>
+    </div>
+    <div id="notice-wrap" class="hud-panel hide">
+      <div id="notice-lab"><span>老师注意</span><span id="notice-num">0</span></div>
+      <div id="notice-bar"><div id="notice-fill"></div></div>
+    </div>
+    <div id="suspicion-notice" class="hud-panel" aria-live="polite" aria-atomic="true"></div>
+  </div>
+</div>
+<div id="dialogue">
+  <div class="who" id="dialogue-who"></div>
+  <div class="say" id="dialogue-text"></div>
+  <div id="dialogue-options"></div>
+  <p id="dialogue-hint">按数字键 1–4 选择对应选项</p>
+</div>
+<div id="ending"><div><div id="ending-text"></div><button id="restart">重开</button></div></div>
+<div id="map-overlay">
+  <div id="map-box">
+    <svg viewBox="-72 -22 188 96" role="img" aria-label="校园地图，上北下南">
+      <rect x="-72" y="-22" width="188" height="96" fill="#eef0e2" stroke="#1d2b6e" stroke-width="1.4" />
+      <g class="zone">
+        <rect x="-34" y="-14" width="66" height="17.4" />
+        <text x="-1" y="-4.6">教学楼</text>
+        <rect x="-66" y="2" width="28" height="32" />
+        <text x="-52" y="19">食堂</text>
+        <rect x="-66" y="40" width="20" height="12" />
+        <text x="-56" y="47">小卖部</text>
+        <rect x="33" y="6" width="20" height="15" />
+        <text x="43" y="14.5">篮球场</text>
+        <rect x="56" y="2" width="50" height="54" />
+        <text x="81" y="30">运动场</text>
+        <rect x="-104" y="20" width="30" height="36" />
+        <text x="-89" y="39">后山</text>
+        <rect x="6" y="62" width="10" height="10" />
+        <text x="11" y="68">门卫</text>
+        <rect x="96" y="60" width="16" height="10" />
+        <text x="104" y="66">器材室</text>
+      </g>
+      <g class="exit">
+        <circle cx="-5" cy="72.6" r="1.4" />
+        <text x="-5" y="76.4">正门</text>
+        <circle cx="-55" cy="-20.4" r="1.4" />
+        <text x="-55" y="-16.6">狗洞</text>
+        <circle cx="-71" cy="37" r="1.4" />
+        <text x="-71" y="33.2">翻墙点</text>
+      </g>
+      <g id="map-player">
+        <g id="map-player-arrow">
+          <path d="M0,-6 L5,5 L0,2 L-5,5 Z" fill="#d89e25" stroke="#1d2b6e" stroke-width=".5" />
+        </g>
+      </g>
+      <g>
+        <path d="M112,-18 L112,-10 M109,-14 L112,-17 L115,-14" fill="none" stroke="#1d2b6e" stroke-width="1.2" />
+        <text x="112" y="-7" text-anchor="middle" font-size="4" fill="#1d2b6e" font-weight="700">北</text>
+      </g>
+    </svg>
+  </div>
+  <div id="map-hint">上北下南 · 金色三角形是你 · 按 M 关闭</div>
+</div>
+<div id="inventory" aria-label="物品栏">
+  <div class="inventory-slot selected"><span class="number">1</span><span class="item"></span></div>
+  <div class="inventory-slot"><span class="number">2</span><span class="item"></span></div>
+  <div class="inventory-slot"><span class="number">3</span><span class="item"></span></div>
+  <div class="inventory-slot"><span class="number">4</span><span class="item"></span></div>
+  <div class="inventory-slot"><span class="number">5</span><span class="item"></span></div>
+  <div class="inventory-slot"><span class="number">6</span><span class="item"></span></div>
+  <div class="inventory-slot"><span class="number">7</span><span class="item"></span></div>
+  <div class="inventory-slot"><span class="number">8</span><span class="item"></span></div>
+</div>
+<div id="start">
+  <h1>逃离校园</h1>
+  <p>点击开始 · 移动鼠标环顾 · Esc 释放鼠标<br>
+    WASD 移动 · Shift 跑步 · C 蹲下 · 空格 跳跃<br>
+    F 互动 / 搜索 / 放椅子 / 翻墙 · 1–8 选择背包栏位<br>
+    M 打开地图 · 对话时按 1–4 选择选项<br>
+    正门找请假条；后墙可钻狗洞或搬椅子翻墙</p>
+</div>
+<script type="module">
+  const dialogue = document.getElementById('dialogue');
+  const dialogueOptions = document.getElementById('dialogue-options');
+  document.addEventListener('keydown', (event) => {
+    if (!dialogue.classList.contains('open') || !/^(Digit|Numpad)[1-4]$/.test(event.code) ||
+        event.ctrlKey || event.altKey || event.metaKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat) return;
+    const option = dialogueOptions.children[Number(event.code.slice(-1)) - 1];
+    option?.click();
+  }, { capture: true });
+
+  window.addEventListener('error', (e) => {
+    const el = document.getElementById('err') || document.body.appendChild(Object.assign(document.createElement('div'), { id: 'err' }));
+    el.textContent = 'ERROR: ' + (e.message || e.error) + '\n' + (e.filename || '') + ':' + (e.lineno || '');
+  });
+  window.addEventListener('unhandledrejection', (e) => {
+    const el = document.getElementById('err') || document.body.appendChild(Object.assign(document.createElement('div'), { id: 'err' }));
+    el.textContent = 'PROMISE: ' + (e.reason && (e.reason.stack || e.reason.message) || e.reason);
+  });
+</script>
+<script type="module" src="./src/game.js"></script>
+</body>
+</html>

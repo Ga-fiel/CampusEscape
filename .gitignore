@@ -1,0 +1,6 @@
+﻿_shots/
+_probe_*.mjs
+_chk_*.mjs
+_t_*.mjs
+__pycache__/
+*.pyc

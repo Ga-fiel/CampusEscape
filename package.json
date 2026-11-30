@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "mcp": "node mcp-server.js"
+  }
+}
