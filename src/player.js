@@ -11,9 +11,32 @@ const STAND_H = 1.75;
 const CROUCH_H = 0.72;          // 低于课桌(0.74)，蹲下才真的藏得住
 const EYE_STAND = 1.58, EYE_CROUCH = 0.5;
 const ACCEL = 13;
+// 扛着废椅子时的移速倍率（用户要求「身上有椅子时移动速度降低」）。
+// 0.62 → 走路 3.3×0.62 ≈ 2.05，跑 5.6×0.62 ≈ 3.47，都比食堂阿姨的 3.3 慢，
+// 扛着椅子从她面前过就真的会被追上的感觉。
+const CARRY_SLOW = 0.62;
+// ---- 跳跃的动静 ----
+// 用户 (m11642)：「边跑边跳老师听不到，跳跃加声音，比跑步还大声」。
+// 原来 noiseRadius 只看水平速度：原地跳时水平速度是 0，跳着走的那一瞬也不算，
+// 于是"连跳赶路"成了完全无声的移动方式 —— 比蹲着爬还安静。
+// 现在起跳和落地各响一声，半径比跑步（11）更大。
+const JUMP_NOISE = 14;
+const JUMP_NOISE_TAKEOFF = 0.5;  // 起跳这一声持续多久（一次跳跃全程约 0.58 秒）
+const JUMP_NOISE_LAND = 0.35;    // 落地这一声
+// 躲在垃圾桶里时的视角限制：左右各 0.62 弧度（≈35°），上下只留一条缝。
+const BIN_PITCH_UP = 0.16;
+const BIN_PITCH_DOWN = 0.10;
 
 export class Player {
   constructor(camera, world, start) {
+    // 显式校验：不校验的话，camera 是 undefined 时会在 update() 里
+    // 报 "Cannot read properties of undefined (reading 'rotation')"，
+    // 完全看不出是参数传错还是缓存里混了旧模块（实测踩过一次）。
+    if (!camera || !camera.rotation) {
+      throw new Error('Player 需要 THREE.Camera 实例：检查 game.js 里 new Player(R.camera, ...) '
+        + '以及 render.js 的 InkRenderer 是否已初始化 this.camera。'
+        + '（浏览器里出现多半是缓存了旧版 render.js，Ctrl+Shift+R 强刷。）');
+    }
     this.camera = camera;
     this.world = world;
     this.spawn = start.clone();
@@ -28,6 +51,52 @@ export class Player {
     this.sitting = false;
     this.seatExit = null;
     this.climbing = null;
+    // 躲进垃圾桶里时记下桶的数据（见 enterBin）。null = 没躲。
+    this.hiddenIn = null;
+    // 站在体育课队伍里时的钉子：{ x, y, z, yaw }。null = 没站队。
+    // 和 hiddenIn 分开是因为两者语义不同：桶里完全不能动，队伍里允许小幅挪。
+    this.pinned = null;
+    // 站队时按住方向键想走的累计时间（超过 0.4 秒就放开钉子）。
+    this.escapeT = 0;
+    // 身上有没有扛着大件（废椅子）。game.js 每帧同步，用来降速。
+    this.carrying = false;
+    // 跳跃动静的剩余时长（秒）。> 0 时 noiseRadius 按 JUMP_NOISE 算。
+    // 起跳置 JUMP_NOISE_TAKEOFF、落地置 JUMP_NOISE_LAND，取较大值不叠加。
+    this.jumpNoiseT = 0;
+    // 上一帧是否在空中，用来识别"刚落地"这一刻。
+    this.wasAirborne = false;
+  }
+
+  // 钻进垃圾桶：位置锁死在桶里，只允许小幅转头 —— 用户要的"通过一条缝观察外面"。
+  // 移动/跳跃/蹲全部不响应，要出来只能再按一次 F（game.js 那边判）。
+  enterBin(bin) {
+    if (this.climbing || this.sitting) return false;
+    this.hiddenIn = bin;
+    this.body.pos.set(bin.x, bin.y, bin.z);
+    this.body.vel.set(0, 0, 0);
+    this.body.height = CROUCH_H;
+    this.crouching = true;
+    this.eyeH = bin.eyeY;
+    this.yaw = bin.yaw;
+    this.pitch = 0;
+    this.bobT = 0;
+    this.jumpBuf = 0;
+    return true;
+  }
+
+  // 从桶里出来：落到桶前面 0.9 米，恢复站立。
+  leaveBin() {
+    const bin = this.hiddenIn;
+    if (!bin) return false;
+    this.hiddenIn = null;
+    this.crouching = false;
+    this.body.height = STAND_H;
+    this.eyeH = EYE_STAND;
+    // 朝向的"前方"是 (-sin, -cos) —— 出桶往正前方挪，不是往背后挪。
+    // （第一版写成 +sin/+cos，桶贴着南墙时人直接被放到墙里。）
+    this.body.pos.set(bin.x - Math.sin(bin.yaw) * 0.9, bin.y, bin.z - Math.cos(bin.yaw) * 0.9);
+    this.body.vel.set(0, 0, 0);
+    return true;
   }
 
   climbTo(destination, clearance = 0.45, duration = 0.55) {
@@ -51,10 +120,25 @@ export class Player {
     this.jumpBuf = 0;
   }
 
+  // 强制站起来（不改位置）。押送 / 剧情演出时用：
+  // 蹲着被 NPC 带走，碰撞体高度还是 0.72，走到桌子边上会被顶到桌面上。
+  standUp() {
+    this.crouching = false;
+    this.body.height = STAND_H;
+    this.eyeH = EYE_STAND;
+  }
+
   teleport(pos, yaw = 0) {
     this.climbing = null;
     this.sitting = false;
     this.seatExit = null;
+    this.hiddenIn = null;
+    this.pinned = null;
+    // 传送会清掉跳跃动静 —— 否则传送后残留的 14 米噪声会让远处的 NPC
+    // 突然"听见"一个根本不存在的声音（探针里表现为传送到操场后
+    // 后墙老师隔着半个校园回头）。
+    this.jumpNoiseT = 0;
+    this.wasAirborne = false;
     this.body.pos.copy(pos);
     this.body.vel.set(0, 0, 0);
     this.body.height = STAND_H;
@@ -77,6 +161,13 @@ export class Player {
   // 注意用实际速度判，不是按键：贴墙走不动的时候也不该发出脚步声，
   // 否则玩家会听到"我没动但他回头了"。
   get noiseRadius() {
+    // 躲在垃圾桶里完全不发声。桶内分支在 update() 里提前 return，
+    // jumpNoiseT 不会在那里递减 —— 不特判的话"跳一下立刻钻进桶"会残留 14 米噪声，
+    // 表现为人已经躲好了、外面的老师还在朝桶走。
+    if (this.hiddenIn) return 0;
+    // 跳跃的动静优先于脚步声：起跳 / 落地那一瞬间即使水平速度是 0 也算很响。
+    // 用户 (m11642)：「边跑边跳老师听不到，跳跃加声音，比跑步还大声」。
+    if (this.jumpNoiseT > 0) return JUMP_NOISE;
     const speed = Math.hypot(this.body.vel.x, this.body.vel.z);
     if (speed < 0.4) return 0;
     if (this.crouching) return 2;
@@ -102,6 +193,46 @@ export class Player {
       this.camera.position.set(b.pos.x, b.pos.y + this.eyeH, b.pos.z);
       if (t === 1) this.climbing = null;
       return;
+    }
+
+    // ---- 躲在垃圾桶里：人不能动，但视角可以自由环视 ----
+    // 水平方向完全放开（用户要"能拉 360 度"）；上下仍夹在缝口那一条上，
+    // 抬头看不到桶盖、低头看不到自己脚，保留"只从缝里往外看"的观感。
+    // 不做 CSS 遮罩是因为这个渲染器只按 ink id 上色、没有透明通道。
+    if (this.hiddenIn) {
+      const bin = this.hiddenIn;
+      this.pitch = clamp(this.pitch, -BIN_PITCH_DOWN, BIN_PITCH_UP);
+      this.body.pos.set(bin.x, bin.y, bin.z);
+      this.body.vel.set(0, 0, 0);
+      this.eyeH = bin.eyeY;
+      this.camera.rotation.order = 'YXZ';
+      this.camera.rotation.set(this.pitch, this.yaw, 0);
+      this.camera.position.set(bin.x, bin.y + bin.eyeY, bin.z);
+      return;
+    }
+
+    // ---- 站在体育课队伍里：位置钉在格子中心，朝向强制面向老师 ----
+    // 允许 ±0.3 米的小幅挪动（被挤一下的感觉）；按住方向键 0.4 秒就自动离队，
+    // 免得玩家被永久锁在一个格子里出不来。
+    if (this.pinned) {
+      const pin = this.pinned;
+      const wantsMove = input.forward || input.back || input.left || input.right || input.jump;
+      this.escapeT = wantsMove ? (this.escapeT || 0) + dt : 0;
+      const drift = Math.hypot(b.pos.x - pin.x, b.pos.z - pin.z);
+      if (this.escapeT > 0.4 || drift > 0.3) {
+        this.pinned = null;
+        this.escapeT = 0;
+      } else {
+        b.pos.x = pin.x;
+        b.pos.z = pin.z;
+        b.pos.y = pin.y;
+        b.vel.set(0, 0, 0);
+        this.yaw = pin.yaw;
+        this.camera.rotation.order = 'YXZ';
+        this.camera.rotation.set(this.pitch, this.yaw, 0);
+        this.camera.position.set(pin.x, pin.y + this.eyeH, pin.z);
+        return;
+      }
     }
 
     if (this.sitting) {
@@ -142,7 +273,9 @@ export class Player {
     const wl = Math.hypot(wx, wz);
     if (wl > 0.001) { wx /= wl; wz /= wl; }
 
-    const speed = this.crouching ? CROUCH_SPEED : (input.run ? RUN : WALK);
+    // 扛着废椅子时整体降速（CARRY_SLOW）：椅子是翻墙路线的关键道具，
+    // 但"扛着大件东西还能跑得一样快"不真实，也让她/老师有抓到的机会。
+    const speed = (this.crouching ? CROUCH_SPEED : (input.run ? RUN : WALK)) * (this.carrying ? CARRY_SLOW : 1);
     const k = 1 - Math.exp(-ACCEL * dt);
     b.vel.x += (wx * speed - b.vel.x) * k;
     b.vel.z += (wz * speed - b.vel.z) * k;
@@ -154,12 +287,24 @@ export class Player {
       b.vel.y = JUMP;
       b.onGround = false;
       this.jumpBuf = 0;
+      // 起跳这一声 —— 比跑步（11 米）更响，见文件头 JUMP_NOISE 的注释。
+      this.jumpNoiseT = Math.max(this.jumpNoiseT, JUMP_NOISE_TAKEOFF);
     }
 
     // ---- 重力 + 碰撞 ----
     b.vel.y -= G * dt;
     this.world.moveBody(b, dt);
     if (b.pos.y < -30) this.teleport(this.spawn, this.startYaw);
+
+    // ---- 落地这一声 ----
+    // 从空中回到地面时补一次响。起跳那声覆盖不了整个滞空（一次跳跃约 0.58 秒），
+    // 不补的话"跑跳"只有起跳响、落地无声，连跳赶路仍然是"每隔一下有一声"。
+    const airborne = !b.onGround;
+    if (this.wasAirborne && !airborne) {
+      this.jumpNoiseT = Math.max(this.jumpNoiseT, JUMP_NOISE_LAND);
+    }
+    this.wasAirborne = airborne;
+    if (this.jumpNoiseT > 0) this.jumpNoiseT = Math.max(0, this.jumpNoiseT - dt);
 
     // ---- 相机 ----
     this.camera.rotation.order = 'YXZ';

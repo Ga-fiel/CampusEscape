@@ -2,8 +2,24 @@ import * as THREE from '../vendor/three/three.module.js';
 import { createNpcNavigation } from './npc-navigation.js';
 import { setTeacherPointing, setTeacherWalking, setTeacherLookAt } from './npc.js';
 
-const ROUND_SPEED = 2, CHASE_SPEED = 5.2, SEARCH_SPEED = 3.4;
+const ROUND_SPEED = 2, CHASE_SPEED = 5.2;
 const ALERT_TIME = 1.25, SEARCH_TIME = 2.4;
+// ---- 追猎（searching）----
+// 用户要求（m09947）：searching 不再是"走到最后看见的位置、站一会儿没人就回讲台"，
+// 这个状态本身就代表"你已经被发现了"，他会一直朝你当前位置追。
+// 只有满足下面任一条件才放弃：
+//   ① 拉开 SEARCH_GIVE_UP（10 米）并且当前视锥看不见你；
+//   ② 你躲进隔间 / 垃圾桶 / 蹲进花坛（isHidden）；
+//   ③ 你坐回自己座位。
+const SEARCH_GIVE_UP = 10;
+// ---- 全校搜捕 ----
+// 搜捕期间老师不再"攒注意值 → 警告 → 追"，而是直接朝玩家赶，速度大幅加成。
+// RAID_SPEED 必须明显高于玩家奔跑的 5.6 m/s：追不上的话搜捕就是个摆设，
+// 玩家只要一直按住 Shift 就永远安全。
+const RAID_SPEED = 7.4;
+// 搜捕期间的抓捕半径比平时的 catchRange（1.3）再放宽一点：
+// 这个阶段本来就是"被找到就死"，不该再让玩家贴着 1.35m 擦边跑掉。
+const RAID_CATCH = 1.5;
 // ---- 抓捕判定（两个都能从 game.js 传参覆盖，方便后续多方向微调）----
 // CATCH_RANGE：中心到中心的水平距离，进到这个圈里就算被够到。
 //   原来是 1.2 且配 0.45 秒的计时，实测两个毛病：
@@ -46,7 +62,10 @@ const NOTICE_LOCK_TIME = 6;    // 追杀结束 / 被抓回座位后的注意值�
 // 所以底速再乘这个数 —— 1 米瞬间满、6 米约 1 秒、12 米约 2 秒。
 const NOTICE_GAIN = 2.2;
 
-export function createClassroomBehavior({ world, level, player, teacher, showDialogue, endGame, onCue, onAlarm, onNotice, onEscort, random = Math.random,
+export function createClassroomBehavior({ world, level, player, teacher, showDialogue, endGame, onCue, onAlarm, onNotice, onEscort, onCaught, random = Math.random,
+  // 玩家是否躲在完全看不见的地方（厕所隔间门关上 / 钻进垃圾桶里）。
+  // 搜捕期间这是唯一有效的退路 —— 用户明确要求"厕所能躲"。
+  isHidden = () => false,
   // 抓捕判定的两个旋钮，不传就用上面的模块默认值。
   // catchRange：中心到中心的水平距离（米），进圈即算够到。
   // catchDelay：进圈后要连续待够多少秒才算抓到，0 = 当场抓。
@@ -81,6 +100,10 @@ export function createClassroomBehavior({ world, level, player, teacher, showDia
   // 不加这个的话，被拎回座位后你还站着，1 秒内又满 100、又被追 —— 和主任那边
   // "上一秒抓完下一秒又扑上来"是同一个毛病。
   let noticeLock = 0;
+  // 全校搜捕剩余秒数。> 0 时他无视"玩家回座位 / 进教室就放弃"这条退路，
+  // 一直朝玩家赶，并且用 RAID_SPEED 而不是 CHASE_SPEED。
+  // 抓到玩家时走 onCaught（由 game.js 传入，直接判死），不再 escortBack。
+  let raidT = 0;
   const heardPoint = new THREE.Vector3();
   const eye = new THREE.Vector3(), playerEye = new THREE.Vector3();
   // 视线射线要忽略门扇本身（门开着时它就立在走廊里，会把"看得见"挡成"看不见"）。
@@ -180,6 +203,23 @@ export function createClassroomBehavior({ world, level, player, teacher, showDia
       onCue(CHASE_HINT);
     } else showWarning(CHASE_CUE, () => {});
   }
+  // 全校搜捕：外面（game.js 的 startRaid）命令他进入搜捕状态。
+  // silent 由外面统一喊话时传 true，避免几个 NPC 抢同一个位置说话。
+  // raidSeconds 是搜捕剩余时长，跟主任那边保持同一个签名。
+  function startRaid(silent = false, raidSeconds = 0) {
+    raidT = Math.max(raidT, raidSeconds > 0 ? raidSeconds : 20);
+    // 搜捕期间没有"攒注意值"这一层：直接进 chasing，朝玩家赶。
+    supervision = null;
+    target = null;
+    // lastSeen 平时只有 alertPlayer 才会初始化成 Vector3；
+    // 搜捕是"凭空开始"的（heat 涨满广播），这时它还是 undefined，直接 copy 会崩。
+    lastSeen = player.body.pos.clone();
+    setTeacherPointing(teacher, false);
+    changeMode('chasing');
+    timer = 0;
+    lostTime = 0;
+    if (!silent) onCue?.('老师：小伙子挺能跑啊');
+  }
   // ---- 注意值 ----
   // 视野内涨：越近越快，沿用听声回头那套 100 / max(0.5, dist * 0.5)。
   // 听到脚步：一次直接加 NOTICE_HEAR_HIT（不用等张望）。
@@ -226,6 +266,8 @@ export function createClassroomBehavior({ world, level, player, teacher, showDia
     setTeacherPointing(teacher, false);
     // 追丢之后会反复进出 searching。原来每次进来都喊一句"刚才人还在这儿"，
     // 玩家看到的就是老师在走廊里站着不停重复这句话 —— 加 6 秒节流，只喊一次。
+    // 注意 searching 现在不是"放弃倒计时"（timer 不再决定什么时候回家），
+    // 这里只留一个兜底值，真正决定放弃的是 SEARCH_GIVE_UP 与 isHidden。
     if (searchCueCd <= 0) { searchCueCd = 6; onCue?.('老师：刚才人还在这儿……'); }
     changeMode('searching');
     timer = SEARCH_TIME;
@@ -246,7 +288,19 @@ export function createClassroomBehavior({ world, level, player, teacher, showDia
     // 和 director-behavior.js 是同一个死缝：A* 的 reach（0.12~1.2）比吃点的 0.2 还小，
     // 路径常常只剩一个"已经够近"的点，被这里吃掉之后 path 就空了，
     // step(undefined) 原地不动，而外面又判"还没回到 home"→ 永久站桩。
-    if (!path.length && planned > 0 && distance(destination) > 0.02) path = [destination];
+    //
+    // 【但目标在够不着的高度时不能兜底】和 director-behavior.js 同一个坑：
+    // 玩家跳上花坛砖沿（y=0.60）或课桌（y≈0.78）时，A* 的 stepHeight 只有 0.23，
+    // 规划永远到不了那一格，兜底塞进去之后他对着障碍一帧前进一帧后退，就是"原地鬼畜"。
+    const reachable = Math.abs(destination.y - body.pos.y) <= body.stepHeight;
+    if (!path.length && planned > 0 && distance(destination) > 0.02 && reachable) path = [destination];
+    // 目标够不着：站住盯着他。盘问判定用的是水平距离，隔着砖沿照样能问话。
+    if (!path.length) {
+      body.vel.x = 0;
+      body.vel.z = 0;
+      face(destination);
+      return false;
+    }
     const next = path[0];
     if (step(next, speed, dt)) repath = 0;
     return !!next;
@@ -368,13 +422,80 @@ export function createClassroomBehavior({ world, level, player, teacher, showDia
       noise = null;
     });
   }
+  // 玩家此刻是否已经进到"伸手够得着"的圈里。
+  // 水平距离 <= catchRange，且高度差 < 0.65m（防止楼上楼下隔一层被误抓）。
+  // 单独抽出来是因为 alerting 和 chasing 两个状态都要判它 —— 见下面的用法。
+  function withinCatch() {
+    // 躲好了（隔间门关上 / 钻进垃圾桶）就够不到人。
+    // 不加这条会出一个很难看的 bug：搜捕结束的那一帧 raidT 归 0，抓捕半径从
+    // RAID_CATCH 退回平时的 catchRange，而老师还贴在隔间外面，于是"门关着、
+    // 他根本看不见"的玩家被判抓到、直接拎回座位（实测 t=19.95 从
+    // 16.23,8.05,-12.2 瞬移到座位 -6.98,8.05,-8.4）。
+    if (isHidden()) return false;
+    const p = player.body.pos;
+    const range = raidT > 0 ? Math.max(catchRange, RAID_CATCH) : catchRange;
+    if (!(Math.abs(p.y - teacher.position.y) < 0.65 && distance(p) <= range)) return false;
+    // 用户 (m11234)：不能只看距离 —— 隔着一堵墙贴脸站着也算"抓住"。
+    // 两条射线（胸位 + 膝下），任一被挡就不算抓到。膝下那条专治
+    // "蹲在 0.62 米砖沿 / 桌子后面，眼位射线从上方掠过"的假阳性。
+    eye.set(teacher.position.x, teacher.position.y + 1.35, teacher.position.z);
+    playerEye.set(p.x, p.y + (player.crouching ? 0.55 : 1.30), p.z);
+    if (!world.hasLineOfSight(eye, playerEye)) return false;
+    eye.y = teacher.position.y + 0.45;
+    playerEye.y = p.y + 0.18;
+    return world.hasLineOfSight(eye, playerEye);
+  }
+  // 进圈后按 catchDelay 计时，够时长就拎回座位。返回 true 表示"这一帧已经抓到了"，
+  // 调用方应当立刻结束本帧（escortBack 已经把 mode 切成 returning）。
+  function tryCatch(dt) {
+    if (!withinCatch()) { closeTime = 0; return false; }
+    closeTime += dt;
+    if (closeTime >= catchDelay - 1e-8) {
+      // 搜捕期间抓到 = 直接死，不再拎回座位。
+      // 用户原话："找到你了不会触发各自的对话，你是直接死的"。
+      if (raidT > 0 && onCaught) {
+        changeMode('returning');
+        timer = 0;
+        onCaught('全校搜捕中被老师找到了。');
+        return true;
+      }
+      escortBack();
+      return true;
+    }
+    return false;
+  }
   function updateEncounter(dt) {
     const p = player.body.pos;
-    if (player.sitting) { disengage(); return; }
+    // 搜捕期间不认"玩家已回座位"这条退路 —— 用户要的是"所有 NPC 自动往你这边赶"。
+    // 平时（raidT === 0）保持原样：坐回座位就等于躲过去了。
+    if (raidT <= 0 && player.sitting) { disengage(); return; }
     const seen = trackPlayer();
     if (seen) lastSeen.copy(p);
+    // ---- 全校搜捕：所有老师无条件朝玩家赶，不看视线、不攒注意值 ----
+    // 搜捕期间"看不见"不成立：广播已经把你的位置报出去了，他们就是知道你在哪。
+    // 这是用户明确要的"自动往你这边赶"，而不是原来看得见才追。
+    if (raidT > 0) {
+      // 搜捕期间躲好 = 真安全：隔间门关上 / 钻进垃圾桶，他看不见人，
+      // 走到门口就停住、原地转一圈，不判死。这是用户要的"厕所能躲"。
+      // 放在 tryCatch 之前判，否则他会隔着桶壁抓人。
+      if (isHidden()) {
+        closeTime = 0;
+        if (distance(p) > 1.0) move(lastSeen, 0.9, RAID_SPEED, dt);
+        return;
+      }
+      if (tryCatch(dt)) return;
+      // 直接朝玩家真实位置走（不是 lastSeen），并且用 RAID_SPEED。
+      move(p, 0.55, RAID_SPEED, dt);
+      return;
+    }
     if (mode === 'alerting') {
       if (seen) face(p);
+      // 【追捕即抓】alerting 也是"已经进入追捕"的状态，必须判抓捕距离。
+      // 原来只有 chasing 才判，于是老师发现你之后先站定瞪 ALERT_TIME(1.25s)，
+      // 这 1.25 秒里玩家哪怕贴到 0.5m 也毫无反应 —— 用户报的"离得挺近了他还是
+      // 抓不到我"、"停下等他靠近了还要再等一秒才被拉回座位"，都是这一条造成的。
+      // 现在只要他进入追捕（alerting / chasing），进 catchRange 就当场拎走。
+      if (tryCatch(dt)) return;
       timer -= dt;
       if (timer <= 1e-8) {
         if (seen) {
@@ -395,20 +516,49 @@ export function createClassroomBehavior({ world, level, player, teacher, showDia
       // 抓人判定：水平距离进 catchRange（默认 1.3m）且高度差小于 0.65m 就算够到。
       // catchDelay 默认 0 —— 进圈当场拎走，不再让玩家站在原地干等半秒。
       // 两个数都能从 game.js 传进来，后面微调只改那一处。
-      if (Math.abs(p.y - teacher.position.y) < 0.65 && distance(p) <= catchRange) {
-        closeTime += dt;
-        // 抓到之后不再判整局失败，而是把学生拎回座位（见 escortBack）。
-        if (closeTime >= catchDelay - 1e-8) escortBack();
-      } else {
-        closeTime = 0;
-        move(p, 0.55, CHASE_SPEED, dt);
-      }
+      // 抓到之后不再判整局失败，而是把学生拎回座位（见 escortBack）。
+      if (!tryCatch(dt)) move(p, 0.55, CHASE_SPEED, dt);
     } else {
-      if (seen) { changeMode('chasing'); lostTime = 0; return; }
-      timer -= dt;
-      if (timer <= 1e-8) disengage();
-      else if (distance(lastSeen) > 0.7) move(lastSeen, 0.6, SEARCH_SPEED, dt);
+      // ---- 追猎（searching）：这个状态就是"你已经被发现了" ----
+      // 用户要求（m09947）：原来 searching 是"走到最后看见的位置、站 2.4 秒没人
+      // 就回讲台"，玩家只要跑快一点就能看着他走到你刚才站的地方然后一起松口气。
+      // 现在改成真追：一直朝你当前位置追，只有三条路能让他放弃 ——
+      //   ① 拉开 SEARCH_GIVE_UP（10 米）并且当前视锥看不见你；
+      //   ② 你躲进隔间 / 垃圾桶 / 蹲进花坛（isHidden）；
+      //   ③ 你坐回自己座位（player.sitting，由上面的 updateEncounter 开头处理）。
+      if (isHidden()) { disengage(); return; }
+      if (seen) { lastSeen.copy(p); lostTime = 0; }
+      const huntDistance = distance(p);
+      const inSight = canSeePlayer();
+      if (huntDistance >= SEARCH_GIVE_UP && !inSight) { disengage(); return; }
+      if (tryCatch(dt)) return;
+      // 追的是**玩家真实位置**，不是 lastSeen。
+      // 原来这里用 lastSeen：玩家一转身躲到墙后，老师走到最后看见的那个点就站住了，
+      // 而"拉开 10 米"又没满足 → 永远停在原地不动（实测卡在 (-1.99,-1.02)，
+      // path 为空、5 秒零位移）。用户要的是"会一直寻敌玩家"，
+      // 那就当作他知道你大概在哪儿 —— 只有真的拉开 10 米且看不见才放人。
+      // 速度用 CHASE_SPEED —— 追猎不比正面追人慢，否则玩家跑两步就白拿。
+      move(p, 0.55, CHASE_SPEED, dt);
     }
+  }
+  // 搜捕结束后 3 秒被 game.js 调用：直接把老师拎回原位。
+  // 为什么不让他自己走回去 —— A* 在"玩家在食堂二楼/别的楼层"这种跨楼层
+  // 场景下经常规划不出路径，老师会卡在楼梯口原地踏步，观感比瞬移差得多。
+  // 这里只复位位置和追击状态，不动 warnings / ended 这类进度。
+  function goHome() {
+    teacher.position.copy(home);
+    teacher.rotation.y = homeRotation;
+    body.vel.set(0, 0, 0);
+    body.pos.set(home.x, home.y, home.z);
+    body.onGround = true;
+    clearCache();
+    raidT = 0;
+    lastSeen = null;
+    closeTime = 0;
+    lostTime = 0;
+    setTeacherPointing(teacher, false);
+    setTeacherLookAt(teacher, null);
+    nextInspection();
   }
   function reset() {
     students.forEach((student, i) => setSleeping(student, initial[i]));
@@ -419,6 +569,7 @@ export function createClassroomBehavior({ world, level, player, teacher, showDia
     warnings = 0; sleepClock = 0; dialogueOpen = false; ended = null;
     hearClock = 0; hearCooldown = 0; heardLook = false; notice = 0;
     lostTime = 0; searchCueCd = 0; noticeWarned = false; noticeLock = 0;
+    raidT = 0;
     wasCrouching = player.crouching;
     setTeacherPointing(teacher, false);
     setTeacherLookAt(teacher, null);
@@ -430,6 +581,8 @@ export function createClassroomBehavior({ world, level, player, teacher, showDia
     const prevX = teacher.position.x, prevZ = teacher.position.z;
     while (dt > 1e-8 && !ended && !dialogueOpen) {
       const step = Math.min(dt, 0.05); dt -= step;
+      // 搜捕倒计时：只在 update 里推进，保证和 game.js 的 raid 同步收敛。
+      raidT = Math.max(0, raidT - step);
       const p = player.body.pos;
       const stoodUp = wasCrouching && !player.crouching;
       wasCrouching = player.crouching;
@@ -558,7 +711,12 @@ export function createClassroomBehavior({ world, level, player, teacher, showDia
       }
     }
     const moved = Math.hypot(teacher.position.x - prevX, teacher.position.z - prevZ);
-    setTeacherWalking(teacher, moved > 1e-4, mode === 'chasing' ? CHASE_SPEED : ROUND_SPEED, fullDt);
+    // searching 现在也是真追猎（一直追到拉开 10 米且看不见），
+    // 腿必须按 CHASE_SPEED 摆 —— 否则人是 5.2 m/s 滑过去、腿还在按 2 m/s 巡逻走，
+    // 视觉上像贴地平移。
+    const hunting = mode === 'chasing' || mode === 'searching';
+    const gait = raidT > 0 ? RAID_SPEED : hunting ? CHASE_SPEED : ROUND_SPEED;
+    setTeacherWalking(teacher, moved > 1e-4, gait, fullDt);
   }
   function bump() {
     if (ended || mode === 'warning' || mode === 'chasing' || supervision) return;
@@ -568,10 +726,11 @@ export function createClassroomBehavior({ world, level, player, teacher, showDia
     }
   }
   function getState() {
-    return { mode, warnings, timer: Math.max(0, timer), notice, noticeWarned, heardLook, dialogueOpen, ended, teacher: { x: teacher.position.x, y: teacher.position.y, z: teacher.position.z, rotationY: teacher.rotation.y, pointing: !!teacher.userData.pointing }, students: students.map(student => ({ x: student.position.x, y: student.position.y, z: student.position.z, pose: student.userData.pose })), target: target ? students.indexOf(target) : null, path: path.map(({ x, y, z }) => ({ x, y, z })) };
+    return { mode, warnings, timer: Math.max(0, timer), notice, noticeWarned, heardLook, dialogueOpen, ended, raidT: Math.max(0, raidT), teacher: { x: teacher.position.x, y: teacher.position.y, z: teacher.position.z, rotationY: teacher.rotation.y, pointing: !!teacher.userData.pointing }, students: students.map(student => ({ x: student.position.x, y: student.position.y, z: student.position.z, pose: student.userData.pose })), target: target ? students.indexOf(target) : null, path: path.map(({ x, y, z }) => ({ x, y, z })) };
   }
   reset();
   // alarm：外面（全校搜捕）直接命令他进入警戒 —— 走的是和注意值涨满同一条路，
   // 只是跳过攒注意值那一段。
-  return { update, getState, reset, bump, alarm: alertPlayer };
+  // raid：全校搜捕专用。和 alarm 的区别是"不管看不看得见都朝玩家赶 + 抓到即死"。
+  return { update, getState, reset, goHome, bump, alarm: alertPlayer, raid: startRaid };
 }

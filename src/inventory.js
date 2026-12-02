@@ -1,9 +1,22 @@
 import * as THREE from '../vendor/three/three.module.js';
 import { INK, makeInkMaterial } from './render.js';
 
-const ITEM_IDS = { 数学试卷: 'math-paper', 请假条: 'leave-slip', 辣条: 'spicy-snack' };
+// 请假条拆成两张（用户要求）：
+//   leave-slip-blank：办公室抽屉里搜出来的空白条，谁也没签
+//   leave-slip      ：找朋友代签之后的正式请假条，只有它能给门卫看
+const ITEM_IDS = {
+  数学试卷: 'math-paper',
+  请假条: 'leave-slip',
+  辣条: 'spicy-snack',
+};
+// 从桌面 / 柜台上的拾取物自动映射时只认这三个名字；
+// 空白请假条不摆在场景里（只能靠翻抽屉拿到），所以不在这里。
 
-export function createInventory({ scene, document, level, campus }) {
+// onPickup(name)：拿到东西时回调一次。
+// 原来拾取道具只有左下角背包格多一个格子、屏幕没有任何提示，
+// 玩家常常不知道"刚才那下到底捡到没有"（用户要求：每拿个道具跳一个提示）。
+// 统一放在 add() 里做，这样拾取物、钳子、废椅子、请假条四条来源都覆盖到。
+export function createInventory({ scene, document, level, campus, onPickup = null }) {
   const slots = Array(8).fill(null);
   const particleGeometry = new THREE.OctahedronGeometry(0.025, 0);
   const particleMaterial = makeInkMaterial({ ink: INK.ORANGE, fill: true });
@@ -24,6 +37,9 @@ export function createInventory({ scene, document, level, campus }) {
     if (index === -1) return false;
     slots[index] = { id, name };
     renderUI();
+    // 同一件东西不重复提示：请假条可以被反复搜出来（抽屉每开一次都 add），
+    // 提示只在"这一格从空变成有"的时候弹。
+    onPickup?.(name);
     return true;
   }
 

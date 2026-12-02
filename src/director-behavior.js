@@ -5,8 +5,25 @@ import { createNpcNavigation } from './npc-navigation.js';
 const WEST = -25.23, EAST = 16.83, PATROL_Z = 0.54;
 // 追击速度对齐玩家：玩家跑速 RUN = 5.6，主任 5.2 —— 只慢一点点，
 // 玩家全速跑能拉开一点距离，但停下来或转弯就会被追上。
-const PATROL_SPEED = 1.65, CHASE_SPEED = 5.2, SEARCH_SPEED = 3.4;
+const PATROL_SPEED = 1.65, CHASE_SPEED = 5.2;
+// ---- 全校搜捕 ----
+// 搜捕期间主任的速度加成：必须明显高于玩家跑速 5.6，否则玩家按住 Shift 就永远安全。
+// 抓到即死，不再弹盘问对话（用户原话："找到你了不会触发各自的对话，你是直接死的"）。
+const RAID_SPEED = 7.4;
+// 搜捕期间的抓捕半径。平时是 TALK_RANGE(2.6) 停下来说话，这里比它小，
+// 但比玩家体宽大不少 —— 贴到 1.6m 就算被按住。
+const RAID_CATCH = 1.6;
+// 搜捕抓捕的"进圈后要待多久"：0 = 进圈当场判死，不再有那 0.35 秒的停顿。
+const RAID_CATCH_DELAY = 0;
 const ALERT_TIME = 1.35, SEARCH_TIME = 3.2;
+// ---- 追猎（searching）----
+// 用户要求（m09947）：searching 不再是"走到最后看见的位置、站一会儿没人就回家"，
+// 这个状态本身就代表"你已经被发现了"，他会一直朝你当前位置追。
+// 只有满足下面任一条件才放弃：
+//   ① 拉开 SEARCH_GIVE_UP（10 米）并且当前视锥看不见你；
+//   ② 你躲进隔间 / 垃圾桶 / 蹲进花坛（isHidden）；
+//   ③ 你进教室（平时有效，搜捕期间无效）。
+const SEARCH_GIVE_UP = 10;
 // 追到多近就开口盘问。原来是 1.25m —— 得和玩家几乎贴在一起才弹对话框，
 // 玩家感觉"他都撞我身上了才说话"，走廊窄的时候还常常贴脸推着走也不开口。
 // 放到 2.6m：只要他一伸手能够到你，就停下来说话。
@@ -45,6 +62,13 @@ const HEAT_TOILET_1 = 9;           // 第一次说去厕所
 const HEAT_TOILET_2 = 20;          // 第二次说去厕所（假装窜稀）
 const HEAT_TOILET_3 = 100;         // 第三次：直接拉满
 const HEAT_CLASSROOM_MISS = 26;    // 说回教室但没在 5 秒内到
+// ---- "我去厕所"的期限（秒）----
+// 用户 (m11160)「被教导主任抓了选去厕所的选项必须在 10s 内进厕所，第二次 8s
+// 不然会被追 '你不是说去厕所吗？' 然后加较多可疑度」。
+// 第一次给 10 秒、第二次只给 8 秒（他明显不信你，催得更紧）。
+const TOILET_DEADLINE_1 = 10;
+const TOILET_DEADLINE_2 = 8;
+const HEAT_TOILET_MISS = 22;       // 说了去厕所却没进厕所，被追上的代价
 const CLASSROOM_STARTS = [-28, -14, 0];
 const WINDOWS = CLASSROOM_STARTS.flatMap(x => [Math.max(WEST, x + 2.75), x + 4.95, x + 9.05, x + 11.25]);
 
@@ -97,6 +121,7 @@ export function createDirectorBehavior({ world, level, player, director, invento
   let closeTime = 0;
   let toiletUsed = false;
   let toiletUntil = 0;
+  let toiletDeadline = 0;   // > 0：说"我去厕所"之后必须进厕所的倒计时
   let windowCooldown = 0;   // > 0 时巡逻路过观察窗不再停下来盯
   let notice = 0;           // 0~100：可疑值，满了才转成追击
   let suspiciousT = 0;      // 回头张望的剩余时间
@@ -113,6 +138,19 @@ export function createDirectorBehavior({ world, level, player, director, invento
   // 玩家现在算不算"回到教室了"。和 playerInClassroom() 的区别：
   // 这个要求真的进到教室里面（z 在教室区间内、y 在这一层），
   // 而不是站在门洞前沿也算。说"马上回教室"之后要按这个判。
+  // 玩家这一刻算不算"进了厕所"。
+  // 判据和 updateHiding 里的隔间判定不一样：这里只要求人真的站在厕所那间屋子里
+  // （x/z 落在 toiletBounds 内、并且在本楼层），不要求关隔间门 ——
+  // 主任要的是"你说去厕所，人到底有没有往厕所走"。
+  // 用 level.toiletBounds（school.js 导出的 TOI.x1/x2 + TZ0/Z0），
+  // 不在代码里再抄一份坐标，改布局时不会静默失效。
+  const TOILET = level.toiletBounds || { x1: 14, x2: 26, z1: -14, z2: -10 };
+  function inToilet() {
+    if (Math.abs(playerPos.y - floorY) > 1.35) return false;
+    return playerPos.x > TOILET.x1 && playerPos.x < TOILET.x2 &&
+      playerPos.z > TOILET.z1 && playerPos.z < TOILET.z2;
+  }
+
   function backInClassroom() {
     const { z1, z2 } = level.classroom;
     if (playerPos.z <= z1 || playerPos.z >= z2) return false;
@@ -128,6 +166,27 @@ export function createDirectorBehavior({ world, level, player, director, invento
 
   function canTalk() {
     return visibleFrom(director.position) && Math.abs(director.position.y - playerPos.y) < 0.65;
+  }
+
+  // 搜捕期间能不能"伸手抓到你"。
+  // 用户 (m11234)「全校搜捕老是被后墙老师隔墙抓了，修一下 bug，不要只看距离，
+  // 加一个障碍物判定」—— 同样的问题在主任身上也会发生（贴墙 0.8 米直接判死）。
+  // 判据：胸位一条 + 膝下一条，两条都不能被挡。
+  // 只用一条眼位射线不够：蹲在 0.62 米花坛砖沿后面时眼位射线正好从砖沿上方掠过，
+  // 看起来"看得见"，但人根本够不着。
+  function canTouch() {
+    // 【不能用固定的 floorY】1F 主任的 floorY 恒为 0，但他搜捕时会追到二楼/三楼
+    // （跨楼层寻路修好之后他真能上来）。用 floorY 判高差会让他在楼上永远抓不到人：
+    // 玩家 y=3.55、floorY=0，差 3.55 > 1.6 → canTouch 恒 false，
+    // 表现就是"贴到玩家身上（d=0.00）却一直不判死"。
+    // 改成用他自己当前的位置判高差 —— 同一层才谈得上"伸手抓到你"。
+    if (Math.abs(playerPos.y - director.position.y) > 1.6) return false;
+    eye.set(director.position.x, director.position.y + 1.35, director.position.z);
+    playerEye.set(playerPos.x, playerPos.y + (player.crouching ? 0.55 : 1.30), playerPos.z);
+    if (!world.hasLineOfSight(eye, playerEye)) return false;
+    eye.y = director.position.y + 0.45;
+    playerEye.y = playerPos.y + 0.18;
+    return world.hasLineOfSight(eye, playerEye);
   }
 
   function playerInClassroom() {
@@ -237,7 +296,7 @@ export function createDirectorBehavior({ world, level, player, director, invento
     // 台词和提示分两路发：前者进屏幕正中央（他在跟你说话），
     // 后者留在右上角（系统告诉你现在有哪些选择）。混在一句里就是"指引混进浮窗"。
     if (!silent) {
-      onCue?.('主任：那边那位同学！停下。');
+      onCue?.('主任：那边哪个班的？停下。');
       onCue?.('可以站住接受盘问，或躲进教室、厕所隔间。');
     }
   }
@@ -271,7 +330,24 @@ export function createDirectorBehavior({ world, level, player, director, invento
     // 本函数吃掉路径点的阈值 0.2、而 returning 判定"到没到"用的是 0.32 ——
     // NPC 会停在离目标 0.2~0.35m 的地方，既不算到、也没路径可走。
     // 实测卡在 (-22.73, 0.75) 对 returnPoint (-23.0025, 0.54)，差 0.344m。
-    if (!path.length && planned > 0 && distance(destination) > 0.05) path = [destination];
+    //
+    // 【但目标在够不着的高度时不能兜底】用户报「(-18.61, 0.60, 24.26) 教导主任追到
+    // 这个地方会原地鬼畜」—— 那个 y=0.60 是花坛北面砖沿的顶面，玩家跳上去站着，
+    // 而 A* 的 stepHeight 只有 0.23，规划永远到不了那一格。原来的兜底会把
+    // destination（玩家位置，y=0.60）直接塞进 path，于是他朝砖沿撞过去：
+    // body.hitWall && !moved 立刻 repath = 0 → 下一帧重新规划 → A* 给出的是
+    // 砖沿外侧的贴边格 → 走过去吃掉 → 又兜底塞玩家位置 → 再撞墙……
+    // 一帧前进一帧后退，看起来就是原地抽搐。所以只有"高度够得着"才兜底。
+    const reachable = Math.abs(destination.y - director.position.y) <= body.stepHeight;
+    if (!path.length && planned > 0 && distance(destination) > 0.05 && reachable) path = [destination];
+    // 目标在够不着的地方：站着看他，别对着墙来回蹭。
+    // 盘问判定用的是水平距离（TALK_RANGE 2.6），他站在砖沿外侧照样能问话。
+    if (!path.length) {
+      body.vel.x = 0;
+      body.vel.z = 0;
+      face(destination);
+      return;
+    }
     const { x, y, z } = director.position;
     const openedDoor = step(path[0], speed, dt);
     const moved = Math.hypot(director.position.x - x, director.position.y - y, director.position.z - z) > 1e-5;
@@ -302,7 +378,7 @@ export function createDirectorBehavior({ world, level, player, director, invento
       option(inventory.has('math-paper') ? '出示数学试卷：去办公室问题目' : '去办公室问题目（没有试卷）', () => {
         if (!inventory.has('math-paper')) {
           // 没卷子就别谈通过率了，直接算答砸。
-          question('空着手问什么题？说实话，或者先回去。');
+          question('空着手问什么题？你给我说实话。');
           return;
         }
         if (paperPass) {
@@ -325,27 +401,30 @@ export function createDirectorBehavior({ world, level, player, director, invento
           heat(HEAT_TOILET_1);
           toiletUsed = true;
           toiletUntil = 12;
+          toiletDeadline = TOILET_DEADLINE_1;
           finishDialogue();
           onCue?.('主任：你想去厕所，真的假的？');
-          onCue?.('12 秒内进东侧厕所，或回教室。');
+          onCue?.('主任好像有点不信。。。');
+          onCue?.('10 秒内进厕所，不然他知道你在骗他。');
         } else if (round === 2) {
           heat(HEAT_TOILET_2);
           toiletUsed = true;
           toiletUntil = 10;
+          toiletDeadline = TOILET_DEADLINE_2;
           finishDialogue();
           onCue?.('主任：又去？……行，快去快回。');
-          onCue?.('他明显不信。这次只给你 10 秒。');
+          onCue?.('他明显不信。这次只给你 8 秒。');
         } else {
           heat(HEAT_TOILET_3);
           finishDialogue();
-          onCue?.('主任：第三次了。你跟我去办公室。');
-          onCue?.('可疑度已经拉满 —— 全校都在找你。');
+          onCue?.('主任：鬼鬼祟祟的，你来我办公室。');
+          onCue?.('可疑度已经拉满 —— 全校为你聚焦。');
         }
       }),
       // ---- 说马上回教室：5 秒内真得进教室 ----
       // 一楼没有可进的教室（三间全锁），所以一楼那位换成"我这就走" ——
       // 判据改成"离开这条走廊"，同样给 5 秒。
-      option(classroomStarts.length ? '我不乱逛，马上回教室' : '我这就走，不在这一层待着', () => {
+      option(classroomStarts.length ? '刚方便完，马上回教室' : '我这就回教室', () => {
         classroomDeadline = CLASSROOM_DEADLINE;
         finishDialogue();
         onCue?.('主任：走吧，别让我再看见你在这层晃。');
@@ -409,6 +488,26 @@ export function createDirectorBehavior({ world, level, player, director, invento
     toiletUntil = Math.max(0, toiletUntil - dt);
     windowCooldown = Math.max(0, windowCooldown - dt);
     raidT = Math.max(0, raidT - dt);
+    // ---- "我去厕所"的倒计时（10 秒 / 第二次 8 秒）----
+    // 用户 (m11160)：说了去厕所就必须真进厕所，否则他会追上来并质问
+    // "你不是说去厕所吗？"，同时加较多可疑度。
+    // 判定用 inToilet()（整间厕所的平面范围，不要求关隔间门）——
+    // 他要确认的是"人往厕所走了"，不是"你躲好了"。
+    if (toiletDeadline > 0) {
+      if (inToilet()) {
+        // 真到了，倒计时作废。注意这里不清 toiletUntil：
+        // 那个是"暂时别再盯我"的免检窗口，让他真的等一会儿。
+        toiletDeadline = 0;
+      } else {
+        toiletDeadline = Math.max(0, toiletDeadline - dt);
+        if (toiletDeadline === 0) {
+          heat(HEAT_TOILET_MISS);
+          onCue?.('主任：你不是说去厕所吗？');
+          onCue?.('他一直在等你拐进厕所 —— 你根本没去。');
+          if (mode !== 'dialogue') alertPlayer(true);
+        }
+      }
+    }
     // ---- "马上回教室"的 5 秒倒计时 ----
     // 说回教室是最省事的一条出路，所以必须真的回去：倒计时归零还没进教室，
     // 就按"当着我的面骗我"重罚，并立刻转成追击。
@@ -444,13 +543,58 @@ export function createDirectorBehavior({ world, level, player, director, invento
     if (mode === 'alerting') {
       face(playerPos);
       timer -= dt;
-      // raidT > 0 = 全校搜捕期间：不再"你一进教室就放弃"，直接追进去。
-      // 平时（raidT === 0）保持原样 —— 玩家躲进教室本来就是合法解法。
-      if (!raidT && (playerInClassroom() || isHidden())) disengage();
-      else if (timer <= 0) changeMode('chasing');
+      // 用户要求（m09947）：alerting 已经是"我看见你了"，这时你转身跑进教室，
+      // 他该跟进来，而不是当场收工回家 —— 原来这里带 playerInClassroom()，
+      // 结果玩家一进教室门就直接 disengage()，永远转不到 chasing / searching，
+      // 追猎那套代码根本没机会跑（实测 alerting 之后立刻变 watching）。
+      // 现在只有"真的躲起来了"（隔间 / 垃圾桶 / 蹲花坛）才算甩掉他。
+      if (!raidT && isHidden()) disengage();
+      // 搜捕期间不等 ALERT_TIME 站定瞪人，立刻转追击 —— 用户要的是"全员往你这边赶"。
+      else if (raidT > 0 || timer <= 0) changeMode('chasing');
+      // 用户要求（m11096）「让他在警告状态就已经可以开始追人」：
+      // 原来 alerting 这一秒多是纯站定瞪人（只 face 不动脚），玩家转身走两步就拉开距离，
+      // 观感是"他指着我骂但站着不动"。现在边逼近边警告 —— 速度给 0.7 倍追击速度，
+      // 比正常追人慢（还留着"你可以站住解释"的余地），但绝不会被你原地晾着。
+      else if (distance(playerPos) > TALK_RANGE - 0.2) {
+        moveTo(playerPos, TALK_RANGE - 0.2, CHASE_SPEED * 0.7, dt, visibleFrom);
+      }
     } else if (mode === 'chasing') {
-      if ((!raidT && playerInClassroom()) || isHidden() || Math.abs(playerPos.y - floorY) > 1.5) {
+      // 搜捕期间不再因为"玩家在别的楼层 / 躲进教室 / 躲进隔间"就放弃 ——
+      // A* 网格能爬楼梯（台阶高 0.167m < stepHeight 0.23m），他会真的追上来；
+      // 隔间门也会被他推开。用户要的就是"所有 NPC 自动往你这边赶"。
+      // 用户要求（m11096）「索敌有问题，很容易脱离追击状态」：
+      // 原来这里只要玩家进教室、或换了一层楼，立刻 disengage() 回家 ——
+      // 于是"跑进教室再跑出来"就是免费甩人。现在只认**真的躲起来**
+      // （隔间 / 垃圾桶 / 蹲花坛），进教室、上下楼都不再是免死金牌。
+      if (!raidT && isHidden()) {
         disengage();
+      } else if (raidT > 0) {
+        // ---- 全校搜捕：不盘问，贴到 RAID_CATCH 就当场按住（判死）----
+        // 用户原话："全校搜捕期间……找到你了不会触发各自的对话，你是直接死的"。
+        // 所以这里跳过 TALK_RANGE + beginQuestion 那一整套，直接判距离。
+        // 追赶也不再看视线（visibleFrom）：广播已经报过位置，他就是知道你在哪。
+        // 但躲藏有效：隔间门关上 / 钻进垃圾桶，他就停在附近原地转，不判死
+        // （用户要的"厕所能躲"）。这条必须放在判距离之前。
+        if (isHidden()) {
+          closeTime = 0;
+          if (distance(lastSeen) > 0.8) moveTo(lastSeen, 0.6, RAID_SPEED, dt);
+          return;
+        }
+        lastSeen.copy(playerPos);
+        // 用户 (m11234)：不能只看距离 —— 隔着一堵墙 / 一排砖沿贴脸站着也算"抓住"。
+        // 加两条射线（胸位 + 膝下），任一被挡就不算抓到。
+        if (distance(playerPos) <= RAID_CATCH && canTouch()) {
+          closeTime += dt;
+          if (closeTime >= RAID_CATCH_DELAY - 1e-8) {
+            caught++;   // 计入"被主任拦下"的次数，结局统计用
+            changeMode('returning');
+            closeTime = 0;
+            endGame?.('全校搜捕中被教导主任按住了。');
+          }
+        } else {
+          closeTime = 0;
+          moveTo(playerPos, RAID_CATCH - 0.2, RAID_SPEED, dt);
+        }
       } else if (distance(playerPos) <= TALK_RANGE && canTalk()) {
         closeTime += dt;
         if (closeTime >= 0.35) beginQuestion();
@@ -463,10 +607,34 @@ export function createDirectorBehavior({ world, level, player, director, invento
         } else moveTo(playerPos, TALK_RANGE - 0.2, CHASE_SPEED, dt, visibleFrom);
       }
     } else if (mode === 'searching') {
-      timer -= dt;
-      if (visibleFrom(director.position) && (raidT > 0 || (playerPos.z > bandZ1 && playerPos.z < bandZ2))) changeMode('chasing');
-      else if (timer <= 0 || (!raidT && playerInClassroom()) || isHidden()) disengage();
-      else if (distance(lastSeen) > 0.7) moveTo(lastSeen, 0.6, SEARCH_SPEED, dt);
+      // ---- 追猎：这个状态就是"你已经被发现了" ----
+      // 用户要求（m09947）：原来这里是"走到 lastSeen 站 SEARCH_TIME 秒，
+      // 到点没抓着就 disengage() 回家"，玩家只要跑快一点就能看着他走到
+      // 你刚才站的位置然后一起松口气。现在改成真追：
+      // 一直朝你当前位置追，只有**两条**路能让他放弃（用户原话只给了这两条）——
+      //   ① 拉开 SEARCH_GIVE_UP（10 米）并且当前视锥看不见你；
+      //   ② 你躲进躲藏点（隔间 / 垃圾桶 / 蹲花坛，isHidden）。
+      // 注意：这里**不再**因为"玩家进教室"就放弃 —— 追猎途中你跑进教室，
+      // 他也会跟进去，否则教室就成了随时可用的免死金牌。
+      if (isHidden()) { disengage(); return; }
+      const inSight = visibleFrom(director.position);
+      if (inSight) lastSeen.copy(playerPos);
+      const huntDistance = distance(playerPos);
+      if (huntDistance >= SEARCH_GIVE_UP && !inSight) { disengage(); return; }
+      // 追到能问话的距离就开始盘问 —— 追猎的终点是"拦住你问"，不是"抓你"。
+      if (huntDistance <= TALK_RANGE && canTalk()) {
+        closeTime += dt;
+        if (closeTime >= 0.35) beginQuestion();
+        else moveTo(playerPos, TALK_RANGE - 0.2, CHASE_SPEED, dt, visibleFrom);
+      } else {
+        closeTime = 0;
+        // 追的是**玩家真实位置**，不是 lastSeen。
+        // 原来这里用 `inSight ? playerPos : lastSeen`：你一转墙角，他就走到最后看见
+        // 的那个点站住 —— path 空了、人不动，而"拉开 10 米"又没满足，
+        // 于是永远定在那儿（教室老师那边实测过同样卡死）。
+        // 用户要的是"会一直寻敌玩家"，那就当作他知道你大概在哪儿。
+        moveTo(playerPos, TALK_RANGE - 0.2, CHASE_SPEED, dt, visibleFrom);
+      }
     } else if (mode === 'returning') {
       if (distance(returnPoint) <= 0.32) {
         director.rotation.y = -direction * Math.PI / 2;
@@ -487,8 +655,11 @@ export function createDirectorBehavior({ world, level, player, director, invento
       face(noisePoint);
       if (suspiciousT > 0) suspiciousT -= dt;
       if (canSeeInFront()) {
-        // 越近涨得越快：1m 约 0.5 秒满，12m 约 6 秒满。
-        notice = Math.min(100, notice + (100 / Math.max(0.5, distance(playerPos) * 0.5)) * dt);
+        // 越近涨得越快。用户 (m11096)「回头张望看到角色好久才进入警告流程」：
+        // 原来 12m 要 6 秒才涨满（100 / (12*0.5)），张望时间只有 1.4 秒，
+        // 等于远处看见你根本走不到警告 —— 观感就是"他盯着你看半天没反应"。
+        // 现在按距离线性但把下限抬到 0.8：1m 约 0.8 秒、6m 约 1.1 秒、12m 约 2.2 秒。
+        notice = Math.min(100, notice + (100 / Math.max(0.8, distance(playerPos) * 0.18)) * dt);
       } else {
         notice = Math.max(0, notice - 40 * dt);
       }
@@ -511,7 +682,11 @@ export function createDirectorBehavior({ world, level, player, director, invento
       dt -= stepTime;
     }
     const moving = Math.hypot(director.position.x - x, director.position.z - z) > 1e-4;
-    setTeacherWalking(director, moving && mode !== 'dialogue' && mode !== 'watching' && !ended, mode === 'chasing' ? CHASE_SPEED : PATROL_SPEED, elapsed);
+    // searching 现在也是真追猎（一直追到拉开 10 米且看不见），
+    // 腿必须按 CHASE_SPEED 摆 —— 否则人是 5.2 m/s 滑过去、腿还按巡逻速度走。
+    const hunting = mode === 'chasing' || mode === 'searching';
+    const gait = raidT > 0 ? RAID_SPEED : hunting ? CHASE_SPEED : PATROL_SPEED;
+    setTeacherWalking(director, moving && mode !== 'dialogue' && mode !== 'watching' && !ended, gait, elapsed);
   }
 
   function reset() {
@@ -533,6 +708,7 @@ export function createDirectorBehavior({ world, level, player, director, invento
     dialogueVersion++;
     toiletUsed = false;
     toiletUntil = 0;
+    toiletDeadline = 0;
     windowCooldown = 0;
     notice = 0;
     suspiciousT = 0;
@@ -542,9 +718,30 @@ export function createDirectorBehavior({ world, level, player, director, invento
     changeMode('patrolling');
   }
 
+  // 搜捕结束后 3 秒被 game.js 调用：直接拎回原位。
+  // 主任在一楼，玩家跑到食堂二楼 / 三楼时他的 A* 上不了楼梯，
+  // 会卡在一楼楼梯口一直"朝玩家赶"。瞬移比卡住好看。
+  function goHome() {
+    director.position.copy(home);
+    body.vel.set(0, 0, 0);
+    body.pos.set(home.x, home.y, home.z);
+    body.onGround = true;
+    clearCache();
+    raidT = 0;
+    closeTime = 0;
+    lastSeen.copy(home);
+    returnPoint.copy(home);
+    notice = 0;
+    suspiciousT = 0;
+    hearClock = 0;
+    classroomDeadline = 0;
+    toiletDeadline = 0;
+    changeMode('patrolling');
+  }
+
   function getState() {
     const { x, y, z } = director.position;
-    return { mode, direction, caught, cooldown, windowTime, toiletUntil, notice, suspiciousT, raidT,
+    return { mode, direction, caught, cooldown, windowTime, toiletUntil, toiletDeadline, notice, suspiciousT, raidT,
       classroomDeadline,
       dialogueOpen: mode === 'dialogue', ended,
       director: { x, y, z, rotationY: director.rotation.y },
@@ -559,5 +756,5 @@ export function createDirectorBehavior({ world, level, player, director, invento
   // alarm：全校搜捕时由 game.js 统一调用，直接进入警戒。
   // silent = true 表示"别自己喊话"（外面会喊一句统一的）；
   // raidSeconds > 0 表示"这是全校搜捕，接下来这么多秒里你会追进教室"。
-  return { update, getState, reset, alarm: (silent = false, raidSeconds = 0) => alertPlayer(silent, raidSeconds) };
+  return { update, getState, reset, goHome, alarm: (silent = false, raidSeconds = 0) => alertPlayer(silent, raidSeconds) };
 }

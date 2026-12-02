@@ -239,9 +239,13 @@ export function buildSchool(scene, world) {
     }
     for (let L = 0; L < FLOORS - 1; L++) {
       const y0 = L * FH;
-      stairs(sx1 + half / 2, y0, HZ, '-z', FLIGHT, half - 0.12, { run: RUN, rise: RISE });
+      // side: 0 —— 楼梯间里那两跑不要两侧的实心侧板。
+      // 侧板是从地面一路堆到该级高度的薄片，本来用来拼侧面的锯齿轮廓，
+      // 但在楼梯间里它变成一整面挡在踏步旁边的板子（用户截图要求撤掉）。
+      // 撤掉之后只剩悬空的踏板 + 踢面，从下面/侧面看就是干净的锯齿。
+      stairs(sx1 + half / 2, y0, HZ, '-z', FLIGHT, half - 0.12, { run: RUN, rise: RISE, side: 0 });
       slab(sx1, LAND.z1, sx2, LAND.z2, y0 + FH / 2, 0.26);
-      stairs(sx2 - half / 2, y0 + FH / 2, LAND.z2, '+z', FLIGHT, half - 0.12, { run: RUN, rise: RISE });
+      stairs(sx2 - half / 2, y0 + FH / 2, LAND.z2, '+z', FLIGHT, half - 0.12, { run: RUN, rise: RISE, side: 0 });
       rail(sx1, LAND.z1, sx2, LAND.z1, y0 + FH / 2, { ink: INK.BLACK });
     }
   }
@@ -547,6 +551,42 @@ export function buildSchool(scene, world) {
     box(23.0, y, -1.3, 3.4, 0.82, 0.6, { ink: INK.BLUE });
     // 拖把池
     box(24.6, y, -8.6, 0.9, 0.6, 0.9, { ink: INK.BLUE });
+
+    // ---- 存档点：每层厕所一个，进门右手边 ----
+    // 厕所门开在 x=20，玩家从走廊(z>0)往 -z 走进去，所以"进门右手边"是 +x 一侧。
+    // 靠东墙(x=26)摆一个立式储物柜：x=25.55 留出柜门开合的空隙，
+    // z=-4.2 在洗手台(z≈-1.3)和隔断(z=-11.2)之间那段开阔地上，
+    // 也不碰拖把池(x≈24.6, z≈-8.6)。
+    // 造型：橙色柜体 + 黑色柜门边框 + 门上一块蓝牌子（远处一眼能认出这是存档点），
+    // 柜前一只小凳子供玩家站着按 F。
+    // 柜体用 dynamic 是因为交互高亮（BoxHelper）需要一个真实 mesh。
+    const saveX = 25.55, saveZ = -4.2;
+    const saveLocker = box(saveX, y, saveZ, 0.52, 1.72, 0.86, { dynamic: true, ink: INK.ORANGE });
+    // 柜门（朝 -x，也就是朝屋里）：黑色边框 + 中间一块蓝牌
+    box(saveX - 0.27, y + 0.06, saveZ, 0.03, 1.6, 0.78, { ink: INK.BLACK, noCollide: true });
+    box(saveX - 0.29, y + 1.02, saveZ, 0.02, 0.44, 0.5, { ink: INK.BLUE, noCollide: true });
+    // 柜顶压条，让轮廓收干净
+    box(saveX, y + 1.72, saveZ, 0.56, 0.05, 0.9, { ink: INK.BLACK, noCollide: true });
+    // 柜脚
+    for (const dz of [-0.34, 0.34]) box(saveX, y, saveZ + dz, 0.44, 0.09, 0.08, { ink: INK.BLACK, noCollide: true });
+    // 门前的小凳子
+    box(saveX - 0.72, y, saveZ, 0.34, 0.4, 0.34, { ink: INK.ORANGE });
+    box(saveX - 0.72, y + 0.4, saveZ, 0.4, 0.05, 0.4, { ink: INK.BLACK, noCollide: true });
+    interactables.push({
+      id: `toilet-save-${f}`,
+      type: 'save',
+      label: `存档（${f + 1} 楼厕所）`,
+      mesh: saveLocker.mesh,
+      floor: f,
+      isNearby(player) {
+        const p = player.body.pos;
+        return Math.abs(p.y - y) < 1.0 && Math.hypot(p.x - saveX, p.z - saveZ) < 1.5;
+      },
+      // 真正的存档动作在 game.js 里（要写 savedCheckpoint），这里只报"被按了"。
+      interact() {
+        return true;
+      },
+    });
   }
 
   // ---------------- 3F 连廊 + 另一栋楼（老师办公室） ----------------
@@ -741,6 +781,40 @@ export function buildSchool(scene, world) {
         box(bx, by + 0.069, bz, 0.67, 0.013, 0.5, { noCollide: true, ink, fill: true });
       }
     }
+    // ---- 老师办公桌的抽屉：请假条藏在这里，要长按翻出来 ----
+    // 原来请假条就是桌上摆着的一张小纸片，走过去按一下 F 就拿了 ——
+    // 用户说"太容易拿到"。现在挪进抽屉：得长按搜索，而且搜索有响声风险。
+    // 两张坐着老师的卡座各一个抽屉，请假条随机在其中一张里。
+    // 坐标都取在卡座边缘外沿一点（卡座是 3×3，中心分别在 (27.6,20.4) 和 (16.4,15.6)），
+    // 玩家站在桌边就能翻，但翻出响声老师一定听得见 —— 这就是这个机制的压力来源。
+    const deskSearchSpots = [
+      { x: 26.6, z: 20.4, label: '靠窗那张办公桌的抽屉' },
+      { x: 17.4, z: 15.6, label: '靠门那张办公桌的抽屉' },
+    ];
+    for (const [index, spot] of deskSearchSpots.entries()) {
+      // 抽屉拉手：桌沿下一条黑边，让玩家看得出"这里能翻"。
+      // 必须 dynamic：交互点要有真实 mesh（updateTarget 会对每个交互物的
+      // mesh 做 raycast 和高亮，mesh 为 undefined 会直接抛错）。
+      const handle = box(spot.x, y + 0.58, spot.z, 0.06, 0.12, 0.5, { dynamic: true, noCollide: true, ink: INK.BLACK });
+      interactables.push({
+        id: `office-desk-${index}`,
+        type: 'deskSearch',
+        label: spot.label,
+        floor: 2,
+        spot: new THREE.Vector3(spot.x, y, spot.z),
+        mesh: handle.mesh,
+        isNearby(player) {
+          const p = player.body.pos;
+          return Math.abs(p.y - y) < 1.2 && Math.hypot(p.x - spot.x, p.z - spot.z) < 1.6;
+        },
+        // 真正的搜索在 game.js 里（要长按、要走搜索节奏、要判响声），
+        // 这里只作为"可交互标记"存在。
+        interact() {
+          return true;
+        },
+      });
+    }
+
     // 角落的大盆栽（两个）
     for (const [px, pz] of [[OFF.x1 + 1.3, OFF.z2 - 1.3], [OFF.x2 - 1.4, OFF.z2 - 1.2]]) {
       cyl(px, y, pz, 0.32, 0.46, { ink: INK.RED, seg: 10 });                 // 花盆
@@ -785,7 +859,8 @@ export function buildSchool(scene, world) {
   const paperSpots = desks.filter((d) => d.x <= -9 && d.z <= -4.8);
   const pick = paperSpots[Math.floor(Math.random() * paperSpots.length)];
   mkItem('数学试卷', pick.x, 2 * FH + 0.75, pick.z, INK.BLUE);
-  mkItem('请假条', 17.32, 2 * FH + 0.79, 16.33, INK.BLACK);
+  // 请假条不再摆在这里 —— 它进了老师办公桌的抽屉（见上面 office-desk-N 交互点），
+  // 要长按搜索才翻得出来。哪个抽屉由 game.js 开局随机决定。
 
   const level = finish();
 
@@ -793,6 +868,10 @@ export function buildSchool(scene, world) {
     playerStart: SEAT.clone(),
     seat: SEAT.clone(),
     classroom: CLASSROOM,
+    // 厕所的平面范围（x 14~26 / z -14~-10）。教导主任的"说去厕所"倒计时
+    // 要靠它判断玩家到底进没进厕所 —— 不导出的话 director-behavior 只能
+    // 自己猜一组魔法数，改布局就会静默失效。
+    toiletBounds: { x1: TOI.x1, x2: TOI.x2, z1: TZ0, z2: Z0 },
     students,
     desks,
     saves,

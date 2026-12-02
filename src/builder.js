@@ -136,15 +136,68 @@ export function createBuilder(scene, world) {
     }
   }
 
+  // 楼梯：视觉是「踏板 + 踢面」的锯齿，碰撞是实心。
+  // 【为什么要分开】原来每级都是一个从地面堆到该级高度的实心盒子，相邻盒子
+  // 高度递增、外表面又重叠 0.004，侧面轮廓整片连成一个楔形三角形 —— 远看
+  // 就是"一段斜三角"，读不出台阶。现在渲染只画两块薄板：
+  //   踏板（水平，顶面 = 该级高度）、踢面（竖直，只连接上一级与本级）。
+  // 碰撞体仍然实心（不可见），保证玩家能一级一级走上去、不会从缝里掉下去。
+  // 楼梯：视觉是「踏板 + 踢面 + 两侧实心侧板」的锯齿轮廓，碰撞是随台阶起伏的实心楔体。
+  // 【为什么渲染要拆】原来每级都是一个从地面堆到该级高度的实心盒子，相邻盒子高度递增、
+  // 外表面又重叠 0.004，侧面轮廓整片连成一个楔形三角形 —— 远看就是"一段斜三角"，
+  // 读不出台阶（用户手绘要求的是清晰的台阶折线）。现在渲染只画薄板：
+  //   踏板（水平，顶面 = 该级高度）、踢面（竖直，只连接上一级与本级）、
+  //   侧板（竖直薄片，从地面到该级高度，拼出侧面的锯齿实心轮廓）。
+  // 【为什么碰撞体底面要抬起来】三层双跑楼梯的上一段正压在下一段上方，层高 FH=4、
+  // 每跑升 2.0m —— 如果碰撞体从地面一路堆到台阶顶，下一跑头顶就只剩 2.0m 净空，
+  // 站立玩家 1.75 + 起跳 1.11 = 2.86m，跳一下必撞头（实测只能跳 0.25m）。
+  // 把每级碰撞体的底面往下让出 STAIR_SHELL 级（0.83m），净空变成 3.0m，跳得起来，
+  // 同时楼梯整体仍是实心楔体（底面在低处仍贴地，高处才抬起来），不会出现能钻进去的空腔。
+  const STAIR_SHELL = 5;
   function stairs(x, y, z, dir, steps, width, o = {}) {
     const rise = o.rise ?? 0.17, run = o.run ?? 0.42;
+    const tread = o.tread ?? Math.min(0.10, rise * 0.55);   // 踏板厚度
+    const riser = o.riser ?? Math.min(0.07, run * 0.22);    // 踢面厚度
+    const side = o.side ?? 0.05;                            // 侧板厚度
     const dx = dir === '+x' ? 1 : dir === '-x' ? -1 : 0;
     const dz = dir === '+z' ? 1 : dir === '-z' ? -1 : 0;
+    const deco = { ...o, noCollide: true };
     for (let i = 0; i < steps; i++) {
-      const c = (i + 0.5) * run, h = (i + 1) * rise;
-      box(x + dx * c, y, z + dz * c, dx ? run + 0.004 : width, h, dz ? run + 0.004 : width, o);
+      const c = (i + 0.5) * run;
+      const top = (i + 1) * rise;
+      const bx = x + dx * c, bz = z + dz * c;
+      // 踏板：水平薄板，顶面正好是该级高度
+      box(bx, y + top - tread, bz, dx ? run + 0.004 : width, tread, dz ? run + 0.004 : width, deco);
+      // 踢面：竖直薄板，站在本级前缘，高度只有一级
+      const ex = x + dx * (i * run), ez = z + dz * (i * run);
+      box(ex, y + top - rise, ez, dx ? riser : width, rise + 0.004, dz ? riser : width, deco);
+      // 侧板：两侧各一片，从地面堆到该级高度 —— 拼出侧面那条锯齿折线。
+      // side: 0 时整片撤掉，只剩悬空的踏板 + 踢面（楼梯间用这个：
+      // 侧板从地面一路堆到 2m，从上往下看就是一整面挡在楼梯边的板子）。
+      if (side > 0) for (const s of [-1, 1]) {
+        box(bx + (dz ? s * (width / 2 - side / 2) : 0), y, bz + (dx ? s * (width / 2 - side / 2) : 0),
+          dx ? run + 0.004 : side, top, dz ? run + 0.004 : side, deco);
+      }
+      // 碰撞体：底面按 STAIR_SHELL 级往下让出净空，顶面 = 本级高度
+      const base = y + Math.max(0, i - STAIR_SHELL) * rise;
+      collider(bx, base, bz, dx ? run + 0.004 : width, y + top - base, dz ? run + 0.004 : width, o);
     }
+    registerStair(x, y, z, dx, dz, steps, run, rise);
     return { x: x + dx * steps * run, z: z + dz * steps * run, y: y + steps * rise };
+  }
+  // 楼梯链接：每条楼梯登记「入口 / 出口」两个点，给 npc-navigation 做跨楼层寻路用。
+  // 【为什么需要】A* 的启发式只有"水平距离 + |dy|"。目标在楼上时 |dy| 对所有同层
+  // 格子是同一个常数，排序完全由水平距离决定 —— NPC 会一路走到"目标正下方"
+  // （水平距离最小）就停住：再往楼梯口走反而离目标更远。实测食堂二楼，从 1F 主任
+  // 起点 (-25,0,6) 到 (-56,3.55,22)，4000 次迭代只能到玩家正下方，要 40000 次才上楼。
+  // 有了这条链接，npc-navigation 可以把跨层路线拆成「同层→楼梯口 + 楼梯顶→目标」。
+  // 入口/出口各往外让 0.35m，保证落在平地上而不是台阶前沿。
+  function registerStair(x, y, z, dx, dz, steps, run, rise) {
+    if (!world.stairs) world.stairs = [];
+    world.stairs.push({
+      bottom: { x: x - dx * 0.35, y, z: z - dz * 0.35 },
+      top: { x: x + dx * (steps * run + 0.35), y: y + steps * rise, z: z + dz * (steps * run + 0.35) },
+    });
   }
 
   // 护栏：顶部扶手（+ 可选中横杆）+ 竖杆。o.bars = 竖杆间距（默认 2m，铁栏杆用 0.22）

@@ -69,9 +69,26 @@
   #search.on { opacity: 1; }
   #search .lab { margin-bottom: 6px; font-size: 12px; letter-spacing: 2px;
     color: #1d2b6e; text-shadow: 0 1px 2px #f4f1e6; }
-  #search-bar { height: 9px; border: 1.5px solid #1d2b6e; border-radius: 2px;
-    background: rgba(244,241,230,.75); overflow: hidden; }
-  #search-fill { height: 100%; width: 0%; background: #a01c28; transition: width .06s linear; }
+  /* 搜索条：白色进度 + 中间一段黄色危险区。
+     黄色区里必须松一次手，不然一路按过去会发出响声招来老师。
+     所以条子本身要能看出"哪一段是雷"——黄块垫在底层，白条压在上面。 */
+  #search-bar { position: relative; height: 11px; border: 1.5px solid #1d2b6e;
+    border-radius: 2px; background: rgba(244,241,230,.75); overflow: hidden; }
+  #search-danger { position: absolute; top: 0; bottom: 0; left: 0%; width: 0%;
+    background: #e8b93a; opacity: .85; }
+  #search-fill { position: relative; height: 100%; width: 0%;
+    background: #f7f5ec; transition: width .06s linear; }
+  /* 游标：一条竖着的黑线，标出"现在搜到哪儿了"。
+     白条推进时它跟着走，比单纯看白条长度更容易读出当前刻度 ——
+     尤其是黄区里必须松手的时候，玩家需要一条明确的参考线。 */
+  #search-cursor { position: absolute; top: -2px; bottom: -2px; left: 0%; width: 2px;
+    background: #12131a; opacity: 0; transition: left .06s linear; }
+  /* 响声：条子闪红，告诉玩家"刚才那下被听见了"。 */
+  #search.racket #search-bar { border-color: #a01c28; }
+  #search.racket #search-fill { background: #a01c28; }
+  /* 正在危险区里还没松手：黄块变亮，加一句提示。 */
+  #search.warn #search-danger { opacity: 1; }
+  #search.warn #search-lab { color: #a01c28; }
   /* NPC 说的话（"主任：快去快回……"）单独走这里，摆在屏幕正中央。
      右上角那块 #suspicion-notice 只留游戏指示（目标、路线、检查点、翻找提示）。
      两块分开的理由：台词是"人在跟你说话"，指示是"系统在告诉你下一步"，
@@ -113,12 +130,35 @@
   #dialogue-options button i { font-style: normal; font-size: 11px; opacity: .5; margin-left: 8px; }
   #dialogue-hint { margin-top: 10px; font-size: 11px; letter-spacing: 1px; opacity: .45; }
   #dialogue button, #ending button { cursor: pointer; margin: 8px 8px 0 0; padding: 6px 16px; }
+  /* 拾取道具的提示卡。用户要求"每拿个道具跳一个和对话一样的提示" ——
+     所以它照抄 #dialogue 的外观（同样的蓝边、白底、底部居中的位置），
+     但只是通知，不带选项，2.6 秒后自己淡出，不打断操作。 */
+  #pickup-toast { display: none; position: fixed; left: 50%; bottom: 46px; transform: translateX(-50%);
+    width: min(680px, 88vw); border: 2px solid #1d2b6e; border-radius: 5px;
+    background: rgba(255,255,255,.97); padding: 13px 20px 12px; color: #1d2b6e; z-index: 19;
+    box-shadow: 0 6px 0 rgba(29,43,110,.10); }
+  #pickup-toast.open { display: block; animation: pickupFade 2.6s ease-out forwards; }
+  #pickup-toast .who { font-size: 12px; letter-spacing: 3px; color: #a01c28; }
+  #pickup-toast .say { margin-top: 6px; font-size: 16px; line-height: 1.6; white-space: pre-wrap; }
+  @keyframes pickupFade {
+    0% { opacity: 0; transform: translateX(-50%) translateY(6px); }
+    8% { opacity: 1; transform: translateX(-50%) translateY(0); }
+    85% { opacity: 1; }
+    100% { opacity: 0; } }
   #ending { display: none; position: fixed; inset: 0; background: rgba(244,241,230,.96);
     z-index: 30; align-items: center; justify-content: center; text-align: center; color: #1d2b6e; }
   #ending.open { display: flex; }
   #ending > div { width: min(90vw, 36rem); max-height: 90vh; overflow: auto; }
   #ending-text { white-space: pre-wrap; overflow-wrap: anywhere;
     font-size: clamp(18px, 4vw, 24px); line-height: 1.6; }
+  #ending-options { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 18px; }
+  #ending-options button { font: inherit; font-size: 15px; min-width: 11rem; padding: 10px 18px;
+    border: 1.5px solid #1d2b6e; border-radius: 3px; background: #fff; color: #1d2b6e; cursor: pointer; }
+  #ending-options button:hover { background: #eef1ff; }
+  #ending-options button.primary { background: #1d2b6e; color: #fff; }
+  #ending-options button.primary:hover { background: #2a3c8f; }
+  #ending-options button i { display: block; font-style: normal; font-size: 11px; opacity: .6; margin-top: 3px; }
+  #ending-options button.primary i { opacity: .8; }
   #start { position: absolute; inset: 0; display: flex; flex-direction: column;
     align-items: center; justify-content: center; gap: 14px; padding: 16px;
     background: rgba(244,241,230,.96); cursor: pointer; }
@@ -157,7 +197,7 @@
 <div id="speech" aria-live="polite" aria-atomic="true"><span class="who" id="speech-who"></span><span class="say" id="speech-say"></span></div>
 <div id="search">
   <div class="lab" id="search-lab">翻找</div>
-  <div id="search-bar"><div id="search-fill"></div></div>
+  <div id="search-bar"><div id="search-danger"></div><div id="search-fill"></div><div id="search-cursor"></div></div>
 </div>
 <div id="top-hud">
   <div class="hud-column">
@@ -184,7 +224,8 @@
   <div id="dialogue-options"></div>
   <p id="dialogue-hint">按数字键 1–4 选择对应选项</p>
 </div>
-<div id="ending"><div><div id="ending-text"></div><button id="restart">重开</button></div></div>
+<div id="pickup-toast"><div class="who" id="pickup-who">拿到东西</div><div class="say" id="pickup-say"></div></div>
+<div id="ending"><div><div id="ending-text"></div><div id="ending-options"></div></div></div>
 <div id="map-overlay">
   <div id="map-box">
     <svg viewBox="-72 -22 188 96" role="img" aria-label="校园地图，上北下南">

@@ -71,6 +71,12 @@ export function buildCampus(scene, world) {
 
   const pickups = [];
   const interactables = [];
+  // 后厨那扇门要交给食堂阿姨的 A* 用（她自己推门进后厨），
+  // 所以在块外留个引用 —— 块内 const 出了作用域就拿不到了。
+  let canteenKitchenDoor = null;
+  // 可以钻进去躲的垃圾桶（用户要求：学校各处放几个，每个只能用一次）。
+  // 块内 push，块外 return 出去给 game.js 用。
+  const hideBins = [];
   const sports = {
     basketball: { bounds: COURT, spawn: new THREE.Vector3(37.05, 0.18, 13.49), hoops: [] },
     football: { bounds: null, spawn: null, goals: [] },
@@ -521,9 +527,17 @@ export function buildCampus(scene, world) {
     door.mesh.geometry.translate(doorW / 2, 0, 0);
     door.mesh.position.x = BACKDOOR[0];
     let doorOpen = false;
-    interactables.push({ id: 'canteen-kitchen-door', type: 'door',
-      get label() { return doorOpen ? '关门' : '开门'; }, mesh: door.mesh,
+    // 这扇门现在有两个使用者：玩家（F 交互）和食堂阿姨（A* 走到门边自己推开）。
+    // 所以必须暴露 isOpen / locked / collider 三个只读口 —— npc-navigation.js 靠它们
+    // 判断"这扇门关着但能推开"，不暴露的话阿姨会当成一堵实墙，进后厨永远规划失败。
+    const kitchenDoor = {
+      id: 'canteen-kitchen-door', type: 'door', locked: false,
+      get label() { return doorOpen ? '关门' : '开门'; },
+      get isOpen() { return doorOpen; },
+      get collider() { return door.collider; },
+      mesh: door.mesh,
       interact(player) {
+        // 玩家站在门洞里时不许关（会把人夹住）。NPC 调用时不传 player，直接放行。
         if (doorOpen && player && player.body) {
           const p = player.body.pos, r = player.body.halfW;
           if (p.x + r > BACKDOOR[0] && p.x - r < BACKDOOR[1] &&
@@ -532,8 +546,17 @@ export function buildCampus(scene, world) {
         doorOpen = !doorOpen;
         door.mesh.rotation.y = doorOpen ? -Math.PI / 2 : 0;
         if (doorOpen) { world.removeBox(door.collider); door.collider = null; }
-        else { door.collider = collider(doorX, GY, KZ, doorW, 2.3, 0.12); world.finalize(); }
-      } });
+        else {
+          door.collider = collider(doorX, GY, KZ, doorW, 2.3, 0.12);
+          door.collider.data.door = kitchenDoor;
+          world.finalize();
+        }
+      },
+    };
+    interactables.push(kitchenDoor);
+    canteenKitchenDoor = kitchenDoor;
+    // 规划时要能认出"这是门"：npc-navigation 的 column() 只看 collider.data.door。
+    door.collider.data.door = kitchenDoor;
     // 每个窗口：不锈钢台面（出檐）+ 台下挡板 + 窗口里的菜盆
     for (let i = 0; i < WIN_N; i++) {
       const a = winX0 + i * (winW + winGap);
@@ -634,8 +657,10 @@ export function buildCampus(scene, world) {
     cyl(x2 - 1.0, GY, z1 + 7.4, 0.32, 0.88, { ink: INK.BLACK, seg: 10 });
     cyl(x2 - 1.0, GY, z2 - 1.4, 0.32, 0.88, { ink: INK.BLACK, seg: 10 });
     cyl(x1 + 1.0, GY, z2 - 1.4, 0.32, 0.88, { ink: INK.BLACK, seg: 10 });
-    // 洗手池一排
-    box(x1 + 1.0, GY, KZ + 1.0, 0.6, 0.9, 4.0, { ink: INK.BLUE });
+    // 这里原来有一块 0.6 × 0.9 × 4.0 的纯蓝方块，注释写的是"洗手池一排"，
+    // 但没有任何水槽 / 龙头 / 台面细节，远看就是一块悬在空中的蓝色立方体 ——
+    // 用户站在它上面（顶面 y=0.88）报"食堂处有一个莫名其妙的立方体，删掉"。
+    // 已删除。要真做洗手池，得是台面 + 盆 + 龙头的组合，不是一整块方盒子。
 
     // ==============================================================
     //  二楼：吃饭区 + 杂物间
@@ -845,16 +870,48 @@ export function buildCampus(scene, world) {
     const cx = (b.x1 + b.x2) / 2, cz = (b.z1 + b.z2) / 2;
     const w = b.x2 - b.x1, d = b.z2 - b.z1;
     const BASE = 0.62;      // 基座高度（抬起来，不再是薄薄一圈砖）
-    // 四面砖砌基座
-    box(cx, GY, b.z1 + 0.18, w, BASE, 0.36, { ink: INK.ORANGE });
-    box(cx, GY, b.z2 - 0.18, w, BASE, 0.36, { ink: INK.ORANGE });
+    // 【花坛要能走进去】花坛里面没有铺地，踩的就是校园地面（和外面一样高），
+    // 四周那圈 0.62 高的砖沿是唯一挡人的东西。原来四面砌死，玩家只能跳进去，
+    // 而 A* 的 stepHeight 只有 0.23，老师永远规划不进去 —— 躲在花坛里就是绝对安全。
+    // 现在南北两面各留一个 BED_GAP 宽的豁口：
+    //   · 北面（z1，玩家从教学楼过来正好正对）
+    //   · 南面（z2）—— 用户 m11096「给花坛开口另一边也开个口子方便 npc 寻路」。
+    //     只有一个口的时候，NPC 从南边过来得先绕到北面才能进来，A* 经常绕不出来
+    //     就贴着砖沿原地打转；两头都通之后可以直接穿过去。
+    const BED_GAP = 1.5;
+    const gapL = cx - BED_GAP / 2, gapR = cx + BED_GAP / 2;
+    // 四面砖砌基座（南北两面各拆成两段，中间留豁口）
+    box((b.x1 + gapL) / 2, GY, b.z1 + 0.18, gapL - b.x1, BASE, 0.36, { ink: INK.ORANGE });
+    box((gapR + b.x2) / 2, GY, b.z1 + 0.18, b.x2 - gapR, BASE, 0.36, { ink: INK.ORANGE });
+    box((b.x1 + gapL) / 2, GY, b.z2 - 0.18, gapL - b.x1, BASE, 0.36, { ink: INK.ORANGE });
+    box((gapR + b.x2) / 2, GY, b.z2 - 0.18, b.x2 - gapR, BASE, 0.36, { ink: INK.ORANGE });
     box(b.x1 + 0.18, GY, cz, 0.36, BASE, d - 0.72, { ink: INK.ORANGE });
     box(b.x2 - 0.18, GY, cz, 0.36, BASE, d - 0.72, { ink: INK.ORANGE });
-    // 基座压顶（一圈出檐）
-    box(cx, GY + BASE, b.z1 + 0.18, w + 0.1, 0.1, 0.48, { noCollide: true, ink: INK.BLACK });
-    box(cx, GY + BASE, b.z2 - 0.18, w + 0.1, 0.1, 0.48, { noCollide: true, ink: INK.BLACK });
+    // 基座压顶（一圈出檐；南北豁口同样跟着断开）
+    box((b.x1 + gapL) / 2, GY + BASE, b.z1 + 0.18, gapL - b.x1 + 0.1, 0.1, 0.48, { noCollide: true, ink: INK.BLACK });
+    box((gapR + b.x2) / 2, GY + BASE, b.z1 + 0.18, b.x2 - gapR + 0.1, 0.1, 0.48, { noCollide: true, ink: INK.BLACK });
+    box((b.x1 + gapL) / 2, GY + BASE, b.z2 - 0.18, gapL - b.x1 + 0.1, 0.1, 0.48, { noCollide: true, ink: INK.BLACK });
+    box((gapR + b.x2) / 2, GY + BASE, b.z2 - 0.18, b.x2 - gapR + 0.1, 0.1, 0.48, { noCollide: true, ink: INK.BLACK });
     box(b.x1 + 0.18, GY + BASE, cz, 0.48, 0.1, d - 0.72, { noCollide: true, ink: INK.BLACK });
     box(b.x2 - 0.18, GY + BASE, cz, 0.48, 0.1, d - 0.72, { noCollide: true, ink: INK.BLACK });
+    // ---- 两个豁口的门头（用户 m11096「美化一下各个花坛口」）----
+    // 原来豁口两侧只有一片 0.06 厚的黑薄板当"断面"，远看就是墙上被啃掉一块。
+    // 现在每个口子做成一个小门头：两根方砖柱（带柱帽）+ 一道门槛石 + 两侧翼墙压顶收边。
+    // 柱子全部 noCollide —— 挡人的是基座那两段盒子，柱子只负责好看，
+    // 不能让它把 1.5m 的通行宽度又吃掉 0.36m（NPC 半径 0.21，会蹭住）。
+    for (const gz of [b.z1 + 0.18, b.z2 - 0.18]) {
+      for (const gx of [gapL - 0.07, gapR + 0.07]) {
+        // 方砖柱：比基座再高一点，顶上一圈柱帽
+        box(gx, GY, gz, 0.2, BASE + 0.22, 0.46, { noCollide: true, ink: INK.ORANGE });
+        box(gx, GY + BASE + 0.22, gz, 0.3, 0.09, 0.56, { noCollide: true, ink: INK.BLACK });
+        // 柱身一道竖向凹槽（纸片线，增加"砖砌"的读感）
+        box(gx, GY + 0.12, gz - 0.235, 0.06, BASE - 0.1, 0.01, { noCollide: true, ink: INK.BLACK });
+      }
+      // 门槛石：横跨口子的一条浅色石板，和里面土面齐平，读作"这里能进"
+      box(cx, GY, gz, BED_GAP - 0.02, 0.06, 0.54, { noCollide: true, ink: INK.BLACK, fill: true });
+      // 门槛外一小段铺装（引路），让人一眼看出这是入口
+      box(cx, GY, gz + (gz < cz ? -0.46 : 0.46), BED_GAP - 0.3, 0.04, 0.4, { noCollide: true, ink: INK.BLACK });
+    }
     // 里面填土（比基座顶低一点）
     box(cx, GY + BASE - 0.16, cz, w - 0.8, 0.16, d - 0.8, { noCollide: true, ink: INK.BLACK });
     // 土面上一片绿圆柱当草（矮、密、贴地，不能挡住基座）
@@ -1516,7 +1573,7 @@ export function buildCampus(scene, world) {
     // 山顶：三棵树 + 几块石头（只是风景，不在路线上 —— 正面上不去）
     for (let i = 0; i < 3; i++) {
       const tx = T3.x1 + 1.6 + i * 1.6, tz = T3.z1 + 2.4 + (i % 2) * 3.0;
-      cyl(tx, H3, tz, 0.16, 2.2, { ink: INK.BLACK, seg: 8 });
+      cyl(tx, H3, tz, 0.16, 4.2, { ink: INK.BLACK, seg: 8 });
       cone(tx, H3 + 2.2, tz, 1.25, 2.6, { ink: INK.GREEN, seg: 6, noCollide: true });
       cone(tx, H3 + 3.9, tz, 0.85, 1.8, { ink: INK.GREEN, seg: 6, noCollide: true });
     }
@@ -1614,11 +1671,13 @@ export function buildCampus(scene, world) {
   // ================================================================
   //  绿化 / 生活道具
   // ================================================================
-  // 行道树（主路两侧，树高 ≈ 7m）
+  // 行道树（主路两侧）
+  // 只加长树干（3.0 → 4.4），树冠位置保持原来的 3.2 / 5.1 不动 ——
+  // 用户 m11072 明确「我没让你抬树冠，你就加高一点树干就行」。
   for (let i = 0; i < 7; i++) {
     const tz = 18 + i * 8;
     for (const tx of [-8.8, 4.8]) {
-      cyl(tx, GY, tz, 0.2, 3.0, { ink: INK.BLACK, seg: 8 });
+      cyl(tx, GY, tz, 0.2, 4.4, { ink: INK.BLACK, seg: 8 });
       cone(tx, GY + 3.2, tz, 1.55, 3.3, { ink: INK.GREEN, seg: 6, noCollide: true });
       cone(tx, GY + 5.1, tz, 1.1, 2.3, { ink: INK.GREEN, seg: 6, noCollide: true });
       box(tx, GY, tz, 1.6, 0.16, 1.6, { noCollide: true, ink: INK.ORANGE });
@@ -1631,7 +1690,7 @@ export function buildCampus(scene, world) {
   for (let i = 0; i < 6; i++) {
     const tz = 6.4 + (i % 3) * 2.2;
     const tx = -30 + i * 6.5;
-    cyl(tx, GY, tz, 0.18, 2.7, { ink: INK.BLACK, seg: 8 });
+    cyl(tx, GY, tz, 0.18, 4.0, { ink: INK.BLACK, seg: 8 });
     cone(tx, GY + 2.9, tz, 1.35, 2.9, { ink: INK.GREEN, seg: 6, noCollide: true });
     cone(tx, GY + 4.6, tz, 0.95, 2.0, { ink: INK.GREEN, seg: 6, noCollide: true });
   }
@@ -1868,7 +1927,7 @@ export function buildCampus(scene, world) {
     // ---- 两棵大树（这一片唯一的竖向元素，否则整条都是平的）----
     for (const tx of [-44, 30]) {
       const tz = WALL.z1 + 4.4;
-      cyl(tx, GY, tz, 0.28, 3.4, { ink: INK.BLACK, seg: 8 });
+      cyl(tx, GY, tz, 0.28, 4.6, { ink: INK.BLACK, seg: 8 });
       cone(tx, GY + 3.4, tz, 2.1, 3.6, { ink: INK.GREEN, seg: 7, noCollide: true });
       cone(tx, GY + 5.8, tz, 1.5, 2.6, { ink: INK.GREEN, seg: 7, noCollide: true });
       box(tx, GY, tz, 2.0, 0.16, 2.0, { noCollide: true, ink: INK.ORANGE });
@@ -2005,7 +2064,7 @@ export function buildCampus(scene, world) {
     // 所以整排退到棚北侧 z=55.2（树冠最南到 56.6，离棚顶还有 1m）。
     for (let i = 0; i < 4; i++) {
       const tx = 21.0 + i * 9.5, tz = 55.2;
-      cyl(tx, GY, tz, 0.2, 2.9, { ink: INK.BLACK, seg: 8 });
+      cyl(tx, GY, tz, 0.2, 3.9, { ink: INK.BLACK, seg: 8 });
       cone(tx, GY + 2.9, tz, 1.4, 3.0, { ink: INK.GREEN, seg: 7, noCollide: true });
       cone(tx, GY + 4.7, tz, 1.0, 2.1, { ink: INK.GREEN, seg: 7, noCollide: true });
       box(tx, GY, tz, 1.5, 0.16, 1.5, { noCollide: true, ink: INK.ORANGE });
@@ -2127,7 +2186,7 @@ export function buildCampus(scene, world) {
     // ---- 三棵树 + 两张长椅（草皮边）----
     for (let i = 0; i < 3; i++) {
       const tx = 37.0 + i * 15.0, tz = -7.2;
-      cyl(tx, GY, tz, 0.19, 2.7, { ink: INK.BLACK, seg: 8 });
+      cyl(tx, GY, tz, 0.19, 3.7, { ink: INK.BLACK, seg: 8 });
       cone(tx, GY + 2.7, tz, 1.3, 2.8, { ink: INK.GREEN, seg: 7, noCollide: true });
       cone(tx, GY + 4.4, tz, 0.92, 1.9, { ink: INK.GREEN, seg: 7, noCollide: true });
       box(tx, GY, tz, 1.4, 0.15, 1.4, { noCollide: true, ink: INK.ORANGE });
@@ -2242,7 +2301,7 @@ export function buildCampus(scene, world) {
     // ---- 校门外的行道树 ----
     for (let i = 0; i < 6; i++) {
       const tx = -30 + i * 9.5, tz = WALL.z2 + 8.5;
-      cyl(tx, GY, tz, 0.2, 2.8, { ink: INK.BLACK, seg: 8 });
+      cyl(tx, GY, tz, 0.2, 4.1, { ink: INK.BLACK, seg: 8 });
       cone(tx, GY + 3.0, tz, 1.45, 3.1, { ink: INK.GREEN, seg: 6, noCollide: true });
       cone(tx, GY + 4.8, tz, 1.0, 2.1, { ink: INK.GREEN, seg: 6, noCollide: true });
     }
@@ -2329,8 +2388,27 @@ export function buildCampus(scene, world) {
     const r = box(x, y, z, 0.46, 0.05, 0.32, { dynamic: true, noCollide: true, ink });
     pickups.push({ name, pos: new THREE.Vector3(x, y, z), mesh: r.mesh, taken: false });
   };
-  // 小卖部柜台上：一包辣条（凑生活气息）
-  mkItem('辣条', SHOP.x2 - 1.5, GY + 1.12, (SHOP.z1 + SHOP.z2) / 2 + 2.2, INK.RED);
+  // 小卖部柜台上：一包辣条。
+  // 用户要求"去小卖部买一包辣条"，所以这里不再是走过去按 F 直接进背包的拾取物，
+  // 而是柜台上的一个交互点：label「买一包辣条」，按 F 才给。
+  // 不引入货币系统（游戏里没有钱包和数值，加一套会牵动 HUD 与存档）。
+  const snackPos = new THREE.Vector3(SHOP.x2 - 1.5, GY + 1.12, (SHOP.z1 + SHOP.z2) / 2 + 2.2);
+  {
+    const r = box(snackPos.x, snackPos.y, snackPos.z, 0.46, 0.05, 0.32,
+      { dynamic: true, noCollide: true, ink: INK.RED });
+    interactables.push({
+      id: 'shop-spicy-snack',
+      type: 'buy',
+      label: '买一包辣条',
+      mesh: r.mesh,
+      isNearby(player) {
+        const p = player.body.pos;
+        return Math.abs(p.y - snackPos.y) < 1.6 &&
+          Math.hypot(p.x - snackPos.x, p.z - snackPos.z) < 1.6;
+      },
+      interact() { return true; },
+    });
+  }
 
   // 椅子：食堂【二楼杂物间】里那把"因为松动被废弃"的椅子（翻西墙垫脚用）
   // 为什么非得是这一把：一楼大厅满地都是椅子，但那些都焊死在桌边、不能搬；
@@ -2378,10 +2456,89 @@ export function buildCampus(scene, world) {
     box(nx, CANTEEN_Y2 + 1.35, nz, 0.04, 0.34, 0.5, { noCollide: true, ink: INK.BLACK, fill: true });
   }
 
+  // ================================================================
+  //  可以钻进去躲的垃圾桶（用户 m04233 / m04328）
+  //  · 桶身有碰撞，站着进不去，只能按 F 钻；
+  //  · 钻进去以后人不能动，视角只留正面一条横缝（player.js 的 hiddenIn 分支）；
+  //  · 每个桶只能用一次：用过之后桶盖掀开、再按 F 只提示"已经躲过了"（game.js 记账）。
+  // ================================================================
+  {
+    const BIN_W = 0.78, BIN_D = 0.68, BIN_H = 1.15;
+    const BIN_EYE = 0.92;   // 观察缝的高度，也是桶内视点高度
+    // yaw 是躲进去以后朝哪边看，桶的观察缝开在这一面。
+    // 注意 box() 不支持旋转，所以桶一律轴对齐，yaw 只取 0 / ±π/2 / π。
+    const spots = [
+      { x: 104.0, z: 72.4, yaw: 0, name: '器材室后面' },              // 器材室南墙外那条窄带
+      { x: -36.2, z: 20.0, yaw: Math.PI / 2, name: '食堂东侧' },
+      { x: 18.0, z: 5.2, yaw: Math.PI, name: '教学楼南侧' },
+      // 小卖部这个桶原来在 x = -56（正好是门洞中心，cx = -56、门洞 -57.6~-54.4），
+      // 从南边看过去一个桶端端正正挡在门口。用户要求挪到门旁边 ——
+      // 现在放在门洞东侧 1.8 米（x = -52.6，门洞东缘 -54.4 再往东），
+      // 出门右手边、贴着墙，不再挡路。
+      { x: -52.6, z: 53.2, yaw: Math.PI, name: '小卖部门口' },
+      { x: 54.6, z: 44.0, yaw: -Math.PI / 2, name: '操场西侧' },
+    ];
+    for (let i = 0; i < spots.length; i++) {
+      const s = spots[i];
+      const shell = box(s.x, GY, s.z, BIN_W, BIN_H, BIN_D, { dynamic: true, ink: INK.BLUE });
+      // 桶盖
+      box(s.x, GY + BIN_H, s.z, BIN_W + 0.09, 0.08, BIN_D + 0.09, { noCollide: true, ink: INK.BLACK });
+      // 两道桶箍
+      for (const t of [0.34, 0.72]) {
+        box(s.x, GY + t * BIN_H, s.z, BIN_W + 0.03, 0.05, BIN_D + 0.03, { noCollide: true, ink: INK.BLACK });
+      }
+      // 正面那条观察缝（贴外表面，纯视觉；桶内视点就压在这个高度）
+      const gapY = GY + BIN_EYE - 0.045;
+      if (Math.abs(s.yaw) < 0.01) {
+        box(s.x, gapY, s.z - BIN_D / 2 - 0.012, BIN_W * 0.62, 0.09, 0.024, { noCollide: true, ink: INK.BLACK });
+      } else if (Math.abs(s.yaw - Math.PI) < 0.01) {
+        box(s.x, gapY, s.z + BIN_D / 2 + 0.012, BIN_W * 0.62, 0.09, 0.024, { noCollide: true, ink: INK.BLACK });
+      } else if (s.yaw > 0) {
+        box(s.x - BIN_W / 2 - 0.012, gapY, s.z, 0.024, 0.09, BIN_D * 0.62, { noCollide: true, ink: INK.BLACK });
+      } else {
+        box(s.x + BIN_W / 2 + 0.012, gapY, s.z, 0.024, 0.09, BIN_D * 0.62, { noCollide: true, ink: INK.BLACK });
+      }
+      // 搜捕期间浮在桶顶的标记（荧光橙实心块，平时 visible = false，game.js 控制）
+      const marker = box(s.x, GY + BIN_H + 1.3, s.z, 0.36, 0.36, 0.36,
+        { dynamic: true, noCollide: true, ink: INK.ORANGE, fill: true });
+      marker.mesh.visible = false;
+      const bin = {
+        id: `hide-bin-${i}`, name: s.name,
+        x: s.x, y: GY, z: s.z, yaw: s.yaw, eyeY: BIN_EYE,
+        used: false, occupied: false, mesh: shell.mesh, marker: marker.mesh,
+      };
+      hideBins.push(bin);
+      interactables.push({
+        id: bin.id,
+        type: 'bin',
+        bin,
+        mesh: shell.mesh,
+        // label 要动态：躲在里面时要给"爬出来"，用过的桶要让玩家知道不能用了。
+        // bin.occupied 由 game.js 维护（campus 这边拿不到 player）。
+        get label() {
+          if (bin.occupied) return `从垃圾桶里爬出来（${s.name}）`;
+          return bin.used ? `垃圾桶（${s.name}）· 已经躲过了` : `躲进垃圾桶（${s.name}）`;
+        },
+        isNearby(player) {
+          const p = player.body.pos;
+          // 注意这里不判 used：玩家正躲在桶里时距离是 0，判 used 就再也拿不到
+          // target，F 键失效、人出不来了。used 的判断放在 game.js 的按 F 分支里。
+          return Math.abs(p.y - GY) < 1.2 && Math.hypot(p.x - s.x, p.z - s.z) < 1.5;
+        },
+        interact() { return true; },
+      });
+    }
+  }
+
   const level = finish();
 
   return {
     interactables,
+    hideBins,
+    // 花圃（花坛）范围。game.js 用它判"玩家是不是蹲在花坛里" ——
+    // 蹲在花坛里算躲藏，老师看不见。里面没铺地，踩的是校园地面，四周只有
+    // 0.62 高的砖沿，北面留了 1.5 米豁口，人和老师都能走进去。
+    beds: BEDS,
     sports,
     gate: gateL,                       // game.js 兼容：开门时隐藏 + 移除碰撞体
     gateL, gateR,
@@ -2431,6 +2588,8 @@ export function buildCampus(scene, world) {
     pickups,
     searchSpots,
     bounds: level.bounds,
+    // 食堂后厨门：食堂阿姨的寻路要用（npc-navigation 会自己推开它）。
+    canteenKitchenDoor,
     npcs: [],
   };
 }
