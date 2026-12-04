@@ -1,6 +1,25 @@
 import { makeBody } from './physics.js';
 
 const radius = 0.21, height = 1.65, stepHeight = 0.23, cell = 0.3;
+
+// ---- 同层容差（LAYER_TOL）----
+// 原来这里只有一个 stepHeight = 0.23（一级台阶的高度），却被同时当成
+// "目标是不是同一层"的判据用。对静止的 NPC 目标没问题，但**玩家会跳**：
+// 起跳峰值 1.11m（player.js 的 JUMP = 7.6、G = 26 → 7.6²/(2·26)），
+// 于是玩家一离地超过 0.23m，planRoute 就认定"目标在别的楼层"，
+// 把寻路目标从"玩家"替换成"最近的楼梯口" —— NPC 当场掉头朝楼梯走，
+// 玩家落地又立刻恢复。实测主任朝向每 0.48 秒（一个完整跳跃周期）
+// 翻转一次，yaw 在 +90° 和 -90° 之间来回跳。
+//
+// 单靠收紧 STAIR_TOL 救不了：玩家站在 0.88m 的花坛砖沿上起跳，脚底 y=1.99，
+// 和真实二楼楼梯的 exit.y=2.00 只差 0.01 —— 任何容差都会精确命中。
+// 也不能把 destination.y 无条件压平到 NPC 当前层：玩家真上楼时他就再也上不去了。
+//
+// 所以显式区分两个概念：stepHeight 管"能不能迈上去"（0.23，物理台阶），
+// LAYER_TOL 管"算不算同一层"（1.3 —— 盖住跳跃峰值 1.11 并留余量，
+// 又远小于楼层高 4，不会把楼上的人误判成同层）。
+const LAYER_TOL = 1.3;
+export { LAYER_TOL };
 // 8 方向寻路。
 // 原来只有上下左右四个方向，走出来的路径是标准的"曼哈顿阶梯"：
 // 斜着去一个点时会先往东走几格、再往北走几格，拐角处还频繁左右换向 ——
@@ -203,14 +222,16 @@ export function createNpcNavigation({ world, actor, doors, students, floorY, hal
   }
 
   function planRoute(fromPos, destination, reach, canStop, budget) {
-    // 同层（或只差一级台阶）直接算，不做拆分。
-    if (Math.abs(destination.y - fromPos.y) <= stepHeight + 1e-6) {
+    // 同层（或只差一次跳跃）直接算，不做拆分。
+    // 判据用 LAYER_TOL 而不是 stepHeight：玩家腾空 1.11m 时仍算同层，
+    // 否则会被误判成"要上楼"而跑去楼梯口（见文件头 LAYER_TOL 注释）。
+    if (Math.abs(destination.y - fromPos.y) <= LAYER_TOL + 1e-6) {
       return planLeg(fromPos, destination, reach, canStop, budget);
     }
     const legs = [];
     let cursor = { x: fromPos.x, y: fromPos.y, z: fromPos.z };
     for (let i = 0; i < MAX_FLIGHTS; i += 1) {
-      if (Math.abs(destination.y - cursor.y) <= stepHeight + 1e-6) break;
+      if (Math.abs(destination.y - cursor.y) <= LAYER_TOL + 1e-6) break;
       const stair = nearestStair(cursor, cursor.y, destination.y);
       if (!stair) return planLeg(fromPos, destination, reach, canStop, budget); // 没楼梯就退回老路
       legs.push({ entry: stair.entry, exit: stair.exit });
@@ -280,7 +301,11 @@ export function createNpcNavigation({ world, actor, doors, students, floorY, hal
       const score = estimate(p);
       if (score < closestScore) { closest = current; closestScore = score; }
       const dx0 = p.x - destX, dz0 = p.z - destZ;
-      if (dx0 * dx0 + dz0 * dz0 <= reach2 && Math.abs(p.y - destY) <= 0.4 && canStop(p)) {
+      // 终点的高度容差同样用 LAYER_TOL（原来是 0.4）。
+      // 0.4 只够盖住一级台阶，玩家腾空 1.11m 时这条永远不成立 ——
+      // A* 会跑满 4000 次预算、最后只交出"离目标最近的那个地面格"，
+      // 于是 NPC 停在玩家正下方不再前进（甚至被启发式带偏到别的方向）。
+      if (dx0 * dx0 + dz0 * dz0 <= reach2 && Math.abs(p.y - destY) <= LAYER_TOL && canStop(p)) {
         closest = current;
         break;
       }

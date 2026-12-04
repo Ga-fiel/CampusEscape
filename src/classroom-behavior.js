@@ -1,5 +1,5 @@
 import * as THREE from '../vendor/three/three.module.js';
-import { createNpcNavigation } from './npc-navigation.js';
+import { createNpcNavigation, LAYER_TOL } from './npc-navigation.js';
 import { setTeacherPointing, setTeacherWalking, setTeacherLookAt } from './npc.js';
 
 const ROUND_SPEED = 2, CHASE_SPEED = 5.2;
@@ -292,7 +292,9 @@ export function createClassroomBehavior({ world, level, player, teacher, showDia
     // 【但目标在够不着的高度时不能兜底】和 director-behavior.js 同一个坑：
     // 玩家跳上花坛砖沿（y=0.60）或课桌（y≈0.78）时，A* 的 stepHeight 只有 0.23，
     // 规划永远到不了那一格，兜底塞进去之后他对着障碍一帧前进一帧后退，就是"原地鬼畜"。
-    const reachable = Math.abs(destination.y - body.pos.y) <= body.stepHeight;
+    // 【不能用 body.stepHeight】玩家会跳（峰值 1.11m）。用 0.23 判"够不着"的话，
+    // 玩家一起跳老师就站住不动、只转头盯着，落地才继续走 —— 和主任那边同一个 bug。
+    const reachable = Math.abs(destination.y - body.pos.y) <= LAYER_TOL;
     if (!path.length && planned > 0 && distance(destination) > 0.02 && reachable) path = [destination];
     // 目标够不着：站住盯着他。盘问判定用的是水平距离，隔着砖沿照样能问话。
     if (!path.length) {

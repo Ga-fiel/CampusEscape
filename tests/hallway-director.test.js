@@ -116,16 +116,18 @@ function reachSupervision(game) {
   return choose(game, state, '我想去上厕所');
 }
 
-test('supervision survives a detour and only escalates near the east stairs', () => {
+test('supervision survives a detour and only escalates past x = 21.40', () => {
   const game = createHeadlessGame(OPTIONS);
   let state = reachSupervision(game);
   state = game.step(3);
   assert.equal(state.dialogue, null);
   assert.equal(state.director.toiletSupervising, true);
-  game.teleport(23, 8, 2.18, 0);
+  // 走廊东端判定线之前随便走，主任都只是看着。
+  game.teleport(20, 8, 2.18, 0);
   state = game.step(0.1);
   assert.equal(state.director.toiletSupervising, true);
-  game.teleport(25.48, 8, 2.18, 0);
+  // 越过 x = 21.40 立刻转追捕，不再要求跑到 24 米外的楼梯口。
+  game.teleport(21.5, 8, 2.18, 0);
   state = game.step(0.1);
   assert.equal(state.director.toiletSupervisionPursuit, true);
   assert.equal(state.director.toiletSupervising, false);

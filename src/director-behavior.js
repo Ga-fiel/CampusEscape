@@ -1,6 +1,6 @@
 import * as THREE from '../vendor/three/three.module.js';
 import { setTeacherWalking } from './npc.js';
-import { createNpcNavigation } from './npc-navigation.js';
+import { createNpcNavigation, LAYER_TOL } from './npc-navigation.js';
 
 const WEST = -25.23, EAST = 16.83, PATROL_Z = 0.54;
 // 追击速度对齐玩家：玩家跑速 RUN = 5.6，主任 5.2 —— 只慢一点点，
@@ -172,10 +172,17 @@ export function createDirectorBehavior({ world, level, player, director, invento
       playerPos.z > TOILET.z1 && playerPos.z < TOILET.z2;
   }
 
-  // 只有靠近东侧楼梯口才说明玩家试图下楼。走廊和厕所门前可以自由移动。
-  function nearEastStairs() {
+  // 三楼走廊东端的逃跑判定线（用户 m00639：(21.50,8.00,3.00)→(21.46,8.00,0.55)，
+  // 取 x = 21.40）。主任说"去吧我看着你"之后，玩家在走廊里往东越过这条线
+  // 就算"没去厕所、想溜"，立刻转追捕。
+  // 原来用 nearEastStairs()（圆心 25.48,2.18、半径 1.4 的圆套在楼梯口上），
+  // 玩家要从 x=21.5 一路白跑到 24 米外的楼梯口才会被抓，中间整段走廊没有判定。
+  // z > -0.2 排除"已经穿过门洞、人在厕所里往东走"的情况：
+  // 玩家照做进了厕所，只是还没走到 z < -2.2 的隔间区，不该判逃跑。
+  const ESCAPE_LINE_X = 21.40;
+  function passedEscapeLine() {
     return Math.abs(playerPos.y - floorY) < 0.8 &&
-      Math.hypot(playerPos.x - 25.48, playerPos.z - 2.18) < 1.4;
+      playerPos.x > ESCAPE_LINE_X && playerPos.z > -0.2;
   }
 
   function backInClassroom() {
@@ -398,7 +405,12 @@ export function createDirectorBehavior({ world, level, player, director, invento
     // body.hitWall && !moved 立刻 repath = 0 → 下一帧重新规划 → A* 给出的是
     // 砖沿外侧的贴边格 → 走过去吃掉 → 又兜底塞玩家位置 → 再撞墙……
     // 一帧前进一帧后退，看起来就是原地抽搐。所以只有"高度够得着"才兜底。
-    const reachable = Math.abs(destination.y - director.position.y) <= body.stepHeight;
+    // 【不能用 body.stepHeight 判"够不够得着"】stepHeight 是 0.23（一级台阶），
+    // 而玩家会跳（峰值 1.11m）。用 0.23 判的话，玩家一起跳，这里就认定"目标在
+    // 够不着的高度"，于是不肯走直线兜底，只 face(destination) 站着看他 ——
+    // 表现就是"我跳一下他就愣住/回头，落地又开始追"。
+    // 用 LAYER_TOL（1.3）判：跳跃范围内一律算够得着，照常直线逼近。
+    const reachable = Math.abs(destination.y - director.position.y) <= LAYER_TOL;
     if (!path.length && planned > 0 && distance(destination) > 0.05 && reachable) path = [destination];
     // 目标在够不着的地方：站着看他，别对着墙来回蹭。
     // 盘问判定用的是水平距离（TALK_RANGE 2.6），他站在砖沿外侧照样能问话。
@@ -663,7 +675,7 @@ export function createDirectorBehavior({ world, level, player, director, invento
       if (inToilet()) {
         toiletSupervising = false;
         disengage();
-      } else if (nearEastStairs()) {
+      } else if (passedEscapeLine()) {
         toiletSupervising = false;
         toiletSupervisionPursuit = true;
         returnPoint.copy(director.position);
