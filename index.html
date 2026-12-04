@@ -25,6 +25,10 @@
   .inventory-slot .item { display: flex; align-items: center; justify-content: center;
     height: 100%; padding: 10px 2px 2px; font-size: 12px; text-align: center; }
   @media (max-width: 520px) { .inventory-slot { width: 9vw; height: 9vw; max-width: 44px; max-height: 44px; } }
+  #held-item { position: fixed; left: 50%; bottom: 89px; transform: translateX(-50%);
+    width: max-content; max-width: 90vw; padding: 5px 10px; border-radius: 5px;
+    background: #f4f1e6; color: #1d2b6e; font-size: 13px; text-align: center; pointer-events: none; }
+  #held-item:empty { display: none; }
   #top-hud { position: fixed; inset: 14px clamp(8px, 3vw, 18px) auto; display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, .9fr); gap: 10px; align-items: start;
     font-size: 13px; line-height: 1.5; pointer-events: none; }
@@ -83,6 +87,8 @@
      尤其是黄区里必须松手的时候，玩家需要一条明确的参考线。 */
   #search-cursor { position: absolute; top: -2px; bottom: -2px; left: 0%; width: 2px;
     background: #12131a; opacity: 0; transition: left .06s linear; }
+  #search.desk-timing #search-cursor { transition: none; }
+  #search.desk-timing #search-danger { opacity: 1; }
   /* 响声：条子闪红，告诉玩家"刚才那下被听见了"。 */
   #search.racket #search-bar { border-color: #a01c28; }
   #search.racket #search-fill { background: #a01c28; }
@@ -112,6 +118,11 @@
   #bump-text { position: fixed; left: 50%; top: 42%; transform: translate(-50%, -50%);
     font-size: 48px; font-weight: 700; color: #1d2b6e; opacity: 0; pointer-events: none; }
   #bump-text.bump-anim { animation: bumpFade .9s ease-out; }
+  #center-fade { position: fixed; left: 50%; top: 47%; transform: translate(-50%, -50%);
+    width: min(84vw, 48rem); text-align: center; white-space: pre-line; pointer-events: none;
+    font-size: clamp(21px, 3vw, 38px); font-weight: 700; color: #1d2b6e;
+    text-shadow: 0 1px 5px #f4f1e6, 0 0 12px #f4f1e6; opacity: 0; }
+  #center-fade.bump-anim { animation: speechFade 3.4s ease-out; }
   @keyframes bumpFade { 0% { opacity: 0; transform: translate(-50%,-50%) scale(.7); }
     20% { opacity: 1; } 80% { opacity: 1; } 100% { opacity: 0; transform: translate(-50%,-50%) scale(1.05); } }
   #dialogue { display: none; position: fixed; left: 50%; bottom: 46px; transform: translateX(-50%);
@@ -178,6 +189,10 @@
   .zone text { font-size: 3.4px; fill: #1d2b6e; text-anchor: middle; font-weight: 600; }
   .exit text { font-size: 2.9px; fill: #a01c28; text-anchor: middle; font-weight: 700; }
   .exit circle { fill: #a01c28; }
+  #map-intel-markers { pointer-events: none; }
+  .intel-marker circle { stroke: #f4f1e6; stroke-width: .65; fill-opacity: .9; }
+  .intel-marker text { font-size: 3.2px; fill: #1d2b6e; text-anchor: middle; font-weight: 700;
+    paint-order: stroke; stroke: #f4f1e6; stroke-width: .85px; stroke-linejoin: round; }
 </style>
 <script type="importmap">
 {
@@ -194,6 +209,7 @@
 <div id="crosshair">+</div>
 <div id="interaction"></div>
 <div id="bump-text">peng！</div>
+<div id="center-fade" role="status"></div>
 <div id="speech" aria-live="polite" aria-atomic="true"><span class="who" id="speech-who"></span><span class="say" id="speech-say"></span></div>
 <div id="search">
   <div class="lab" id="search-lab">翻找</div>
@@ -228,8 +244,8 @@
 <div id="ending"><div><div id="ending-text"></div><div id="ending-options"></div></div></div>
 <div id="map-overlay">
   <div id="map-box">
-    <svg viewBox="-72 -22 188 96" role="img" aria-label="校园地图，上北下南">
-      <rect x="-72" y="-22" width="188" height="96" fill="#eef0e2" stroke="#1d2b6e" stroke-width="1.4" />
+    <svg viewBox="-106 -22 222 102" role="img" aria-label="校园地图，上北下南">
+      <rect x="-106" y="-22" width="222" height="102" fill="#eef0e2" stroke="#1d2b6e" stroke-width="1.4" />
       <g class="zone">
         <rect x="-34" y="-14" width="66" height="17.4" />
         <text x="-1" y="-4.6">教学楼</text>
@@ -251,11 +267,8 @@
       <g class="exit">
         <circle cx="-5" cy="72.6" r="1.4" />
         <text x="-5" y="76.4">正门</text>
-        <circle cx="-55" cy="-20.4" r="1.4" />
-        <text x="-55" y="-16.6">狗洞</text>
-        <circle cx="-71" cy="37" r="1.4" />
-        <text x="-71" y="33.2">翻墙点</text>
       </g>
+      <g id="map-intel-markers"></g>
       <g id="map-player">
         <g id="map-player-arrow">
           <path d="M0,-6 L5,5 L0,2 L-5,5 Z" fill="#d89e25" stroke="#1d2b6e" stroke-width=".5" />
@@ -269,6 +282,7 @@
   </div>
   <div id="map-hint">上北下南 · 金色三角形是你 · 按 M 关闭</div>
 </div>
+<div id="held-item" aria-live="polite"></div>
 <div id="inventory" aria-label="物品栏">
   <div class="inventory-slot selected"><span class="number">1</span><span class="item"></span></div>
   <div class="inventory-slot"><span class="number">2</span><span class="item"></span></div>
@@ -285,7 +299,7 @@
     WASD 移动 · Shift 跑步 · C 蹲下 · 空格 跳跃<br>
     F 互动 / 搜索 / 放椅子 / 翻墙 · 1–8 选择背包栏位<br>
     M 打开地图 · 对话时按 1–4 选择选项<br>
-    正门找请假条；后墙可钻狗洞或搬椅子翻墙</p>
+    先想办法从教室后门溜出去。</p>
 </div>
 <script type="module">
   const dialogue = document.getElementById('dialogue');

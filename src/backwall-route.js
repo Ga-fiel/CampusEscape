@@ -61,7 +61,7 @@ const RETURN_PLAN_BUDGET = 24000;
 
 export function createBackwallRoute({ scene, campus, player, inventory, notify, onWin, onCaught, onNoise = () => {}, onStep = () => {}, onHeat = () => {}, onRacket = () => {},
   // 玩家是否躲在完全看不见的地方（隔间门关上 / 钻进垃圾桶）。搜捕期间唯一有效的退路。
-  isHidden = () => false }) {
+  isHidden = () => false, random = Math.random }) {
   const world = player.world;
   const wallX = campus.wall.x1;
   const wallZ = (campus.lowWall.z1 + campus.lowWall.z2) / 2;
@@ -114,7 +114,7 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
   const racketCount = new Map();
   // 翻找的节奏状态：白条推进 + 中间一段黄色危险区，走到黄区必须松一次手，
   // 一路按过去就会响（onRacket → 老师盘问）。每换一处容器重掷一次。
-  let rhythm = createSearchRhythm();
+  let rhythm = createSearchRhythm(random);
   let cut = 0;
   let wireOpened = false;
   let holeEscaped = false;
@@ -352,9 +352,11 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
     }
     walkPath(returnPath, target, RETURN_SPEED, dt, 0.5, RETURN_PLAN_BUDGET);
   }
+  let observationWindow = 0;
   function updateTeacher(dt) {
     cooldown = Math.max(0, cooldown - dt);
     raidT = Math.max(0, raidT - dt);
+    observationWindow = Math.max(0, observationWindow - dt);
     const beforeX = teacher.position.x, beforeZ = teacher.position.z;
     if (raidT > 0) {
       // ---- 全校搜捕：全校园范围追人，不看区域、不看视线、抓到直接判死 ----
@@ -426,7 +428,8 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
       return;
     }
     if (mode === 'patrolling') {
-      if (canDetect()) alert();
+      if (observationWindow > 0) patrol(dt);
+      else if (canDetect()) alert();
       else {
         // 看见人优先，看不见才听。判定节流 0.25 秒。
         hearClock -= dt;
@@ -637,7 +640,7 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
       if (searchTarget !== nearIndex) {
         searchTarget = nearIndex;
         search = 0;
-        rhythm = createSearchRhythm();
+        rhythm = createSearchRhythm(random);
       }
       search = Math.min(spots[nearIndex].secs, search + dt);
       const progress = search / spots[nearIndex].secs;
@@ -675,7 +678,7 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
         }
         search = 0;
         searchTarget = null;
-        rhythm = createSearchRhythm();
+        rhythm = createSearchRhythm(random);
       }
     } else if (searchTarget !== null) {
       // 松手（或走开）。松手这一帧是"已在黄区里松过手"的唯一记录时机。
@@ -686,7 +689,7 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
       if (!spotInteractables[searchTarget].isNearby()) {
         search = 0;
         searchTarget = null;
-        rhythm = createSearchRhythm();
+        rhythm = createSearchRhythm(random);
       }
     }
 
@@ -754,7 +757,7 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
 
   // 重开时重新掷一次：钳子每次都藏在不同的容器里。
   function rollPliers() {
-    pliersIndex = spots.length ? Math.floor(Math.random() * spots.length) : 0;
+    pliersIndex = spots.length ? Math.floor(random() * spots.length) : 0;
   }
   rollPliers();
 
@@ -791,7 +794,7 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
     vaulting = false;
     search = 0;
     searchTarget = null;
-    rhythm = createSearchRhythm();
+    rhythm = createSearchRhythm(random);
     opened.clear();
     for (const spot of spots) spot.mesh.visible = true;
     rollPliers();
@@ -826,6 +829,11 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
         for (const mesh of chair.meshes) mesh.visible = true;
       }
       chair.taken = false;
+      return true;
+    },
+    openObservationWindow() {
+      if (mode !== 'patrolling' || raidT > 0) return false;
+      observationWindow = 5;
       return true;
     },
     getProgress: () => placed ? 1 : carried ? 0.5 : 0,

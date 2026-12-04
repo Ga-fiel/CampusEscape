@@ -34,6 +34,9 @@ function element() {
       },
     },
     appendChild(child) { node.children.push(child); return child; },
+    append(...children) { children.forEach(child => node.children.push(child)); },
+    replaceChildren(...children) { node.children.length = 0; children.forEach(child => node.children.push(child)); },
+    setAttribute() {},
     addEventListener(type, fn) { listeners.set(type, fn); },
     // 探针专用：模拟点击。
     click() { listeners.get('click')?.(); },
@@ -42,7 +45,7 @@ function element() {
   return node;
 }
 
-export function createHeadlessGame({ search = '' } = {}) {
+export function createHeadlessGame({ search = '', resumeCheckpoint, onRestoreCheckpoint, seed } = {}) {
   const elements = new Map();
   const document = {
     getElementById(id) {
@@ -50,6 +53,7 @@ export function createHeadlessGame({ search = '' } = {}) {
       return elements.get(id);
     },
     createElement: element,
+    createElementNS: (_ns, _tag) => element(),
     createTextNode: text => ({ nodeType: 3, textContent: String(text) }),
     addEventListener() {}, exitPointerLock() {},
   };
@@ -82,7 +86,7 @@ export function createHeadlessGame({ search = '' } = {}) {
     scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(74, 1280 / 720, 0.1, 1000),
     post: { uniforms: { uHatch: { value: 1 }, uDebug: { value: 0 } } }, render() {},
   };
-  const game = createGame({ document, window, location: { search, reload() {} },
+  const game = createGame({ document, window, location: { search, reload() {} }, resumeCheckpoint, onRestoreCheckpoint, seed,
     performance: { now: () => now }, requestAnimationFrame() {},
     setTimeout: (fn, ms) => schedule(fn, ms), clearTimeout: unschedule,
     setInterval: (fn, ms) => schedule(fn, ms, true), renderer });
@@ -91,6 +95,7 @@ export function createHeadlessGame({ search = '' } = {}) {
     choose: game.choose,
     select: game.select,
     getState: game.getState,
+    getCheckpoint: game.getCheckpoint,
     teleport: game.teleport,
     // 测试钩子透传：直接触发搜捕 / 加可疑度，省得探针为了把 heat 顶满跑几十秒。
     raid: game.raid,

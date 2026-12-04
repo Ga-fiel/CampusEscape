@@ -24,6 +24,8 @@ const ALERT_TIME = 1.35, SEARCH_TIME = 3.2;
 //   ② 你躲进隔间 / 垃圾桶 / 蹲进花坛（isHidden）；
 //   ③ 你进教室（平时有效，搜捕期间无效）。
 const SEARCH_GIVE_UP = 10;
+const MIN_PURSUIT_DISTANCE = 20;
+const BLOCKED_SEARCH_LIMIT = 5;
 // 追到多近就开口盘问。原来是 1.25m —— 得和玩家几乎贴在一起才弹对话框，
 // 玩家感觉"他都撞我身上了才说话"，走廊窄的时候还常常贴脸推着走也不开口。
 // 放到 2.6m：只要他一伸手能够到你，就停下来说话。
@@ -47,6 +49,13 @@ const WINDOW_COOLDOWN = 8;
 const HEAR_RANGE = 12;
 // 回头张望的时长：这段时间里一直朝声音方向看，notice 归零了才转回巡逻。
 const SUSPICIOUS_TIME = 1.4;
+const HALLWAY_START_X = 12.58;
+const HALLWAY_GRACE = 2;
+const HALLWAY_RANGE = 8;
+const HALLWAY_HEIGHT = 8; // 总高度；楼层隔离另行判定，视线仍受楼板与墙体遮挡。
+const HALLWAY_CONE = Math.cos(Math.PI / 3);
+const HALLWAY_CATCH = 1;
+const HALLWAY_DISTRACTION = 2;
 const SPEAKER = '教导主任';
 // ---- 盘问：三条出路，成败都按"这是第几次被他拦下"算 ----
 // 第一次好糊弄，第二次开始他心里有数，第三次基本糊不过去。
@@ -77,7 +86,7 @@ function facing(yaw, dx, dz, threshold) {
   return distance < 1e-6 || (-Math.sin(yaw) * dx - Math.cos(yaw) * dz) >= distance * threshold;
 }
 
-export function createDirectorBehavior({ world, level, player, director, inventory, showDialogue, endGame, onCue, onHeat, isHidden = () => false, random = Math.random,
+export function createDirectorBehavior({ world, level, player, director, inventory, showDialogue, endGame, onCue, onFade = onCue, onPursuit, onHeat, isHidden = () => false, random = Math.random,
   // ---- 多实例支持（v2：一楼也放一位教导主任）----
   // 原来这些全是模块常量，只够跑三楼那一位。一楼主任要换楼层、换巡逻范围、
   // 而且一楼三间教室全锁着（ROOMS[0] 全是 locked），盯着窗户看没有意义 ——
@@ -102,10 +111,11 @@ export function createDirectorBehavior({ world, level, player, director, invento
   // 一楼那位要盯着整个广场，而他巡逻时脸是朝东/朝西的 —— 广场在正侧方（90°），
   // 0.08 会刚好差几度漏掉，所以一楼传 -0.25（≈ ±104°），正侧方和略微偏后都能扫到。
   cone = 0.08,
+  hallwayOpening = false,
 } = {}) {
   const floorY = floor * level.fh;
-  director.position.set(west, floorY, patrolZ);
-  director.rotation.y = -Math.PI / 2;
+  director.position.set(hallwayOpening ? HALLWAY_START_X : west, floorY, patrolZ);
+  director.rotation.y = hallwayOpening ? 0 : -Math.PI / 2;
   const doors = level.interactables.filter(item => item.type === 'door');
   const students = level.students.filter(student => Math.abs(student.position.y - floorY) < 0.5);
   const nav = createNpcNavigation({ world, actor: director, doors, students, floorY });
@@ -117,11 +127,22 @@ export function createDirectorBehavior({ world, level, player, director, invento
   let mode, direction, nextWindow, windowTime, timer, caught, cooldown, ended;
   let repath = 0, path = [], detouring = false;
   let dialogueVersion = 0;
+  let hallwayActive = !hallwayOpening;
+  let interrogationStage = 1;
+  let distractionRemaining = 0;
+  let pursuitIsLethal = false;
+  let pursuitHeadStart = 0;
+  const distractionPoint = new THREE.Vector3();
   let lastSeen = playerPos.clone();
   let closeTime = 0;
   let toiletUsed = false;
   let toiletUntil = 0;
   let toiletDeadline = 0;   // > 0：说"我去厕所"之后必须进厕所的倒计时
+  // 第三关第一阶段专用：不走通用厕所倒计时，也不用走廊视野/听觉重新报警。
+  let toiletSupervising = false;
+  let toiletSupervisionPursuit = false;
+  let pursuitDistance = 0;
+  let pursuitStalled = 0;
   let windowCooldown = 0;   // > 0 时巡逻路过观察窗不再停下来盯
   let notice = 0;           // 0~100：可疑值，满了才转成追击
   let suspiciousT = 0;      // 回头张望的剩余时间
@@ -149,6 +170,12 @@ export function createDirectorBehavior({ world, level, player, director, invento
     if (Math.abs(playerPos.y - floorY) > 1.35) return false;
     return playerPos.x > TOILET.x1 && playerPos.x < TOILET.x2 &&
       playerPos.z > TOILET.z1 && playerPos.z < TOILET.z2;
+  }
+
+  // 只有靠近东侧楼梯口才说明玩家试图下楼。走廊和厕所门前可以自由移动。
+  function nearEastStairs() {
+    return Math.abs(playerPos.y - floorY) < 0.8 &&
+      Math.hypot(playerPos.x - 25.48, playerPos.z - 2.18) < 1.4;
   }
 
   function backInClassroom() {
@@ -196,8 +223,30 @@ export function createDirectorBehavior({ world, level, player, director, invento
       classroomStarts.some(x => playerPos.x > x && playerPos.x < x + 14);
   }
 
+  function hallwayCanPursue(position) {
+    return Math.abs(position.y - floorY) <= 0.65 && position.z >= 0 &&
+      position.z <= bandZ2 && position.x >= west - 2 && position.x < 22 &&
+      !playerInClassroom() && !isHidden();
+  }
+
+  function hallwayCanSee() {
+    const dx = playerPos.x - director.position.x, dz = playerPos.z - director.position.z;
+    const verticalOffset = playerPos.y + (player.crouching ? 0.55 : 1.48) - (director.position.y + 1.55);
+    return hallwayCanPursue(playerPos) && Math.abs(verticalOffset) <= HALLWAY_HEIGHT / 2 &&
+      Math.hypot(dx, dz) <= HALLWAY_RANGE &&
+      facing(director.rotation.y, dx, dz, HALLWAY_CONE) && visibleFrom(director.position);
+  }
+
   function canDetectPlayer() {
     if (ended || mode === 'dialogue' || mode === 'ended') return false;
+    // 第三关厕所监督：主任正在盯着你确认是否真进厕所，不是"发现你追你"。
+    // 这期间绝不触发 alertPlayer / beginQuestion，否则选完「我想去上厕所」后
+    // 主任会立刻又贴上来盘问 stage1，陷入无限循环（用户报的卡死）。
+    if (toiletSupervising) return false;
+    if (hallwayOpening) {
+      return hallwayActive && cooldown <= 1e-8 && !player.sitting &&
+        ['patrolling', 'returning', 'watching'].includes(mode) && hallwayCanSee();
+    }
     if (cooldown > 0 || player.sitting || isHidden() || toiletUntil > 0 ||
         Math.abs(playerPos.y - floorY) > 1.35) return false;
     // 走廊带从 z 0.2~3.4 放宽到 -0.6~3.6：原来玩家只要站到走廊边沿（z<0.2）就完全隐形，
@@ -238,6 +287,9 @@ export function createDirectorBehavior({ world, level, player, director, invento
   }
 
   function changeMode(next) {
+    const startingPursuit = next === 'alerting' || (next === 'chasing' &&
+      !['alerting', 'chasing', 'searching'].includes(mode));
+    if (startingPursuit) pursuitDistance = pursuitStalled = 0;
     mode = next;
     path = [];
     repath = 0;
@@ -250,7 +302,11 @@ export function createDirectorBehavior({ world, level, player, director, invento
   // 如果这时候正好看见你（在视野锥内 + 没遮挡），notice 才开始涨；
   // 看不见就自己转回去，观感是"他好像听见了什么"，而不是"凭空被锁定"。
   function hearsFootstep() {
-    if (mode !== 'patrolling' || cooldown > 0) return false;
+    if (hallwayOpening) {
+      if (!hallwayCanPursue(playerPos) || !visibleFrom(director.position)) return false;
+      if (mode !== 'patrolling' && mode !== 'watching') return false;
+    } else if (mode !== 'patrolling') return false;
+    if (cooldown > 1e-8) return false;
     const noise = player.noiseRadius || 0;
     if (noise <= 0) return false;
     const distanceTo = distance(playerPos);
@@ -273,6 +329,7 @@ export function createDirectorBehavior({ world, level, player, director, invento
   // 和 canDetectPlayer 的区别：这个不看 mode/cooldown，只看"脸朝哪儿 + 有没有遮挡"，
   // 因为张望时他脸已经转向声音方向了，接下来就是判断"转过去之后看见了没有"。
   function canSeeInFront() {
+    if (hallwayOpening) return hallwayCanSee();
     const dx = playerPos.x - director.position.x, dz = playerPos.z - director.position.z;
     const d = Math.hypot(dx, dz);
     // 和 canDetectPlayer 用同一套距离/锥角：张望是"转身之后看见了没有"，
@@ -282,6 +339,12 @@ export function createDirectorBehavior({ world, level, player, director, invento
   }
 
   function alertPlayer(silent = false, raidSeconds = 0) {
+    if (hallwayOpening && (!hallwayActive || (!raidSeconds && !hallwayCanPursue(playerPos)))) return;
+    if (raidSeconds > 0) { toiletSupervising = false; toiletSupervisionPursuit = false; }
+    if (hallwayOpening) {
+      pursuitIsLethal = false;
+      pursuitHeadStart = 0;
+    }
     returnPoint.copy(director.position);
     lastSeen.copy(playerPos);
     timer = ALERT_TIME;
@@ -295,10 +358,7 @@ export function createDirectorBehavior({ world, level, player, director, invento
     // 会互相覆盖，玩家只看得到最后一句）。
     // 台词和提示分两路发：前者进屏幕正中央（他在跟你说话），
     // 后者留在右上角（系统告诉你现在有哪些选择）。混在一句里就是"指引混进浮窗"。
-    if (!silent) {
-      onCue?.('主任：那边哪个班的？停下。');
-      onCue?.('可以站住接受盘问，或躲进教室、厕所隔间。');
-    }
+    if (!silent) onPursuit?.('ordinary', speaker);
   }
 
   function disengage() {
@@ -433,15 +493,61 @@ export function createDirectorBehavior({ world, level, player, director, invento
     ] });
   }
 
+  function hallwayQuestion() {
+    const version = ++dialogueVersion;
+    const option = (text, select) => ({ text, onSelect() {
+      if (mode === 'dialogue' && dialogueVersion === version) select();
+    } });
+    const finish = (line, grace) => {
+      interrogationStage++;
+      cooldown = grace;
+      changeMode('returning');
+      onCue?.(`主任：${line}`);
+    };
+    const run = () => {
+      pursuitIsLethal = true;
+      // 盘问发生在一米内，给玩家先跑出抓捕范围的机会。
+      pursuitHeadStart = 0.45;
+      lastSeen.copy(playerPos);
+      timer = SEARCH_TIME;
+      changeMode('chasing');
+    };
+    if (toiletSupervisionPursuit) {
+      return showDialogue({ speaker, text: '你不是去厕所吗你？', options: [
+        option('嘻嘻', () => finishDialogue('嘻嘻')),
+      ] });
+    }
+    const stage = interrogationStage;
+    const text = ['你在这干嘛', '你在这干嘛，不是上厕所吗？', '你到底在干什么鬼鬼祟祟的'][stage - 1];
+    const options = stage === 1
+      ? [option('我想去上厕所', () => {
+          // 第三关：主任不放行，而是进入监督 —— 停下脚步，盯着你确认是否真进厕所。
+          // 进厕所 = 正常解除并恢复巡逻；进厕所前跑去别处（下楼梯/进教室/去办公室等）
+          // 才触发全局追捕。这里不走通用 toiletDeadline 的定时追捕。
+          toiletSupervising = true;
+          toiletSupervisionPursuit = false;
+          changeMode('watching');
+          cooldown = 0;
+          onCue?.('主任：去吧。我就在这看着你。');
+        })]
+      : stage === 2
+        ? [option('没拿纸', () => finish('赶紧去拿！', 5))]
+        : [option('溜了', run), option('跑！', run)];
+    options.push(option('嘻嘻', () => finishDialogue('嘻嘻')));
+    return showDialogue({ speaker, text, options });
+  }
+
   function beginQuestion() {
-    caught++;
     face(playerPos);
     // 先切模式再弹对话框是原来就有的顺序，但 showDialogue 在"已经有一个对话框"时
     // 会直接 return（比如教室老师正弹着警告）。那样模式停在 dialogue，
     // 而 update() 第一行 `mode === 'dialogue'` 就 return —— 主任会永远站着不动、
     // 也没有任何对话框。这里改成：切模式 → 弹 → 没弹出来就退回追击，下个 tick 重试。
     changeMode('dialogue');
-    const shown = question();
+    // 只有面板真正弹出才算拦到，不会因别的 NPC 对话而跳过阶段。
+    if (!hallwayOpening) caught++;
+    const shown = hallwayOpening ? hallwayQuestion() : question();
+    if (shown && hallwayOpening) caught++;
     if (!shown) {
       changeMode('chasing');
       closeTime = 0;
@@ -483,11 +589,117 @@ export function createDirectorBehavior({ world, level, player, director, invento
     }
   }
 
+  function loseHallwayPursuit() {
+    pursuitIsLethal = false;
+    pursuitHeadStart = 0;
+    disengage();
+  }
+
+  function pursueHallway(dt) {
+    if (isHidden()) {
+      loseHallwayPursuit();
+      return;
+    }
+    if (pursuitHeadStart > 1e-8) {
+      pursuitHeadStart -= dt;
+      face(playerPos);
+      return;
+    }
+    const d = distance(playerPos);
+    const seen = Math.abs(playerPos.y - director.position.y) <= 2 && visibleFrom(director.position);
+    if (d <= HALLWAY_CATCH && canTalk() && canTouch()) {
+      if (pursuitIsLethal || raidT > 0) {
+        finishDialogue(pursuitIsLethal ? '鬼鬼祟祟' : '全校搜捕中被教导主任按住了。');
+      } else beginQuestion();
+      return;
+    }
+    if (seen) {
+      if (mode !== 'chasing') changeMode('chasing');
+      lastSeen.copy(playerPos);
+    } else {
+      if (mode !== 'searching') changeMode('searching');
+      if ((pursuitDistance >= MIN_PURSUIT_DISTANCE && d >= SEARCH_GIVE_UP) ||
+          pursuitStalled >= BLOCKED_SEARCH_LIMIT) {
+        loseHallwayPursuit();
+        return;
+      }
+    }
+    moveTo(lastSeen, HALLWAY_CATCH - 0.2, CHASE_SPEED, dt);
+  }
+
+  function activateHallway() {
+    if (hallwayActive) return false;
+    hallwayActive = true;
+    cooldown = HALLWAY_GRACE;
+    changeMode('patrolling');
+    return true;
+  }
+
+  function distractAt(position) {
+    if (!hallwayOpening || !hallwayActive || ended || raidT > 0 || toiletSupervising ||
+        toiletSupervisionPursuit || mode === 'dialogue' ||
+        !position || ![position.x, position.y, position.z].every(Number.isFinite) ||
+        Math.abs(position.y - floorY) > 0.9 || distance(position) > HALLWAY_RANGE) return false;
+    eye.copy(director.position).y += 1.55;
+    const landing = new THREE.Vector3(position.x, position.y + 0.05, position.z);
+    // 墙另一边的纸团不打断巡逻；沿实际走廊可见的落点才起作用。
+    if (!world.hasLineOfSight(eye, landing)) return false;
+    distractionPoint.copy(landing);
+    if (mode === 'patrolling' || mode === 'watching') returnPoint.copy(director.position);
+    distractionRemaining = HALLWAY_DISTRACTION;
+    notice = 0;
+    face(distractionPoint);
+    changeMode('distracted');
+    onFade?.('主任：嗯？什么东西');
+    return true;
+  }
+
   function tick(dt) {
     cooldown = Math.max(0, cooldown - dt);
     toiletUntil = Math.max(0, toiletUntil - dt);
     windowCooldown = Math.max(0, windowCooldown - dt);
     raidT = Math.max(0, raidT - dt);
+    if (toiletSupervising) {
+      if (inToilet()) {
+        toiletSupervising = false;
+        disengage();
+      } else if (nearEastStairs()) {
+        toiletSupervising = false;
+        toiletSupervisionPursuit = true;
+        returnPoint.copy(director.position);
+        lastSeen.copy(playerPos);
+        changeMode('chasing');
+        onPursuit?.('stairs', speaker);
+      } else {
+        face(playerPos);
+        return;
+      }
+    }
+    if (toiletSupervisionPursuit && raidT <= 0) {
+      const seen = visibleFrom(director.position);
+      const separated = director.position.distanceTo(playerPos) > 15;
+      if (isHidden() || (!seen && ((separated && pursuitDistance >= MIN_PURSUIT_DISTANCE) ||
+          pursuitStalled >= BLOCKED_SEARCH_LIMIT))) {
+        toiletSupervisionPursuit = false;
+        disengage();
+      } else if (distance(playerPos) <= HALLWAY_CATCH && canTouch()) {
+        beginQuestion();
+      } else {
+        if (seen) lastSeen.copy(playerPos);
+        moveTo(lastSeen, HALLWAY_CATCH - 0.2, CHASE_SPEED, dt);
+      }
+      return;
+    }
+    if (mode === 'distracted') {
+      distractionRemaining = Math.max(0, distractionRemaining - dt);
+      face(distractionPoint);
+      if (distractionRemaining <= 1e-8) {
+        distractionRemaining = 0;
+        changeMode(pursuitIsLethal ? 'searching' : 'returning');
+        if (pursuitIsLethal) timer = SEARCH_TIME;
+      }
+      return;
+    }
     // ---- "我去厕所"的倒计时（10 秒 / 第二次 8 秒）----
     // 用户 (m11160)：说了去厕所就必须真进厕所，否则他会追上来并质问
     // "你不是说去厕所吗？"，同时加较多可疑度。
@@ -536,9 +748,13 @@ export function createDirectorBehavior({ world, level, player, director, invento
     // 看到人优先，没看到才轮到听。听的判定按 0.25 秒节流，
     // 免得每帧都重新算朝向和距离（也避免 notice 在临界距离上抖）。
     hearClock -= dt;
-    if (mode === 'patrolling' && hearClock <= 0) {
+    if ((mode === 'patrolling' || (hallwayOpening && mode === 'watching')) && hearClock <= 0) {
       hearClock = 0.25;
       if (hearsFootstep()) startSuspicious();
+    }
+    if (hallwayOpening && raidT <= 0 && (mode === 'chasing' || mode === 'searching')) {
+      pursueHallway(dt);
+      return;
     }
     if (mode === 'alerting') {
       face(playerPos);
@@ -555,8 +771,13 @@ export function createDirectorBehavior({ world, level, player, director, invento
       // 原来 alerting 这一秒多是纯站定瞪人（只 face 不动脚），玩家转身走两步就拉开距离，
       // 观感是"他指着我骂但站着不动"。现在边逼近边警告 —— 速度给 0.7 倍追击速度，
       // 比正常追人慢（还留着"你可以站住解释"的余地），但绝不会被你原地晾着。
-      else if (distance(playerPos) > TALK_RANGE - 0.2) {
-        moveTo(playerPos, TALK_RANGE - 0.2, CHASE_SPEED * 0.7, dt, visibleFrom);
+      else {
+        if (hallwayOpening && visibleFrom(director.position)) lastSeen.copy(playerPos);
+        const reach = (hallwayOpening ? HALLWAY_CATCH : TALK_RANGE) - 0.2;
+        if (distance(playerPos) > reach) {
+          const target = hallwayOpening ? lastSeen : playerPos;
+          moveTo(target, reach, CHASE_SPEED * 0.7, dt, visibleFrom);
+        }
       }
     } else if (mode === 'chasing') {
       // 搜捕期间不再因为"玩家在别的楼层 / 躲进教室 / 躲进隔间"就放弃 ——
@@ -620,7 +841,8 @@ export function createDirectorBehavior({ world, level, player, director, invento
       const inSight = visibleFrom(director.position);
       if (inSight) lastSeen.copy(playerPos);
       const huntDistance = distance(playerPos);
-      if (huntDistance >= SEARCH_GIVE_UP && !inSight) { disengage(); return; }
+      if (!inSight && ((huntDistance >= SEARCH_GIVE_UP && pursuitDistance >= MIN_PURSUIT_DISTANCE) ||
+          pursuitStalled >= BLOCKED_SEARCH_LIMIT)) { disengage(); return; }
       // 追到能问话的距离就开始盘问 —— 追猎的终点是"拦住你问"，不是"抓你"。
       if (huntDistance <= TALK_RANGE && canTalk()) {
         closeTime += dt;
@@ -673,12 +895,18 @@ export function createDirectorBehavior({ world, level, player, director, invento
   }
 
   function update(dt) {
-    if (!Number.isFinite(dt) || dt <= 0 || ended || mode === 'dialogue') return;
+    if (!hallwayActive || !Number.isFinite(dt) || dt <= 0 || ended || mode === 'dialogue') return;
     const x = director.position.x, z = director.position.z;
     const elapsed = dt;
     while (dt > 1e-8 && !ended && mode !== 'dialogue') {
       const stepTime = Math.min(dt, 0.05);
+      const beforeX = director.position.x, beforeY = director.position.y, beforeZ = director.position.z;
       tick(stepTime);
+      if (mode === 'alerting' || mode === 'chasing' || mode === 'searching') {
+        const moved = Math.hypot(director.position.x - beforeX, director.position.y - beforeY, director.position.z - beforeZ);
+        pursuitDistance += moved;
+        pursuitStalled = moved > 0.005 ? 0 : pursuitStalled + stepTime;
+      }
       dt -= stepTime;
     }
     const moving = Math.hypot(director.position.x - x, director.position.z - z) > 1e-4;
@@ -693,8 +921,13 @@ export function createDirectorBehavior({ world, level, player, director, invento
     director.position.copy(home);
     body.vel.set(0, 0, 0);
     clearCache();
-    direction = 1;
-    nextWindow = 0;
+    direction = hallwayOpening ? -1 : 1;
+    nextWindow = hallwayOpening ? windows.findLastIndex(x => x <= home.x) : 0;
+    if (hallwayOpening) director.rotation.y = 0;
+    interrogationStage = 1;
+    distractionRemaining = 0;
+    pursuitIsLethal = false;
+    pursuitHeadStart = 0;
     windowTime = 0;
     timer = 0;
     caught = 0;
@@ -709,13 +942,15 @@ export function createDirectorBehavior({ world, level, player, director, invento
     toiletUsed = false;
     toiletUntil = 0;
     toiletDeadline = 0;
+    toiletSupervising = false;
+    toiletSupervisionPursuit = false;
     windowCooldown = 0;
     notice = 0;
     suspiciousT = 0;
     hearClock = 0;
     raidT = 0;
     classroomDeadline = 0;
-    changeMode('patrolling');
+    changeMode(hallwayActive ? 'patrolling' : 'frozen');
   }
 
   // 搜捕结束后 3 秒被 game.js 调用：直接拎回原位。
@@ -736,13 +971,24 @@ export function createDirectorBehavior({ world, level, player, director, invento
     hearClock = 0;
     classroomDeadline = 0;
     toiletDeadline = 0;
-    changeMode('patrolling');
+    toiletSupervising = false;
+    toiletSupervisionPursuit = false;
+    if (hallwayOpening) {
+      direction = -1;
+      nextWindow = windows.findLastIndex(x => x <= home.x);
+      director.rotation.y = 0;
+      distractionRemaining = 0;
+      pursuitIsLethal = false;
+      pursuitHeadStart = 0;
+    }
+    changeMode(hallwayActive ? 'patrolling' : 'frozen');
   }
 
   function getState() {
     const { x, y, z } = director.position;
     return { mode, direction, caught, cooldown, windowTime, toiletUntil, toiletDeadline, notice, suspiciousT, raidT,
-      classroomDeadline,
+      classroomDeadline, toiletSupervising, toiletSupervisionPursuit, pursuitDistance,
+      ...(hallwayOpening ? { hallwayActive, interrogationStage, distractionRemaining } : {}),
       dialogueOpen: mode === 'dialogue', ended,
       director: { x, y, z, rotationY: director.rotation.y },
       // returnPoint / home 一起吐出来：排查"回不去原地、卡在走廊里"这类问题时
@@ -756,5 +1002,5 @@ export function createDirectorBehavior({ world, level, player, director, invento
   // alarm：全校搜捕时由 game.js 统一调用，直接进入警戒。
   // silent = true 表示"别自己喊话"（外面会喊一句统一的）；
   // raidSeconds > 0 表示"这是全校搜捕，接下来这么多秒里你会追进教室"。
-  return { update, getState, reset, goHome, alarm: (silent = false, raidSeconds = 0) => alertPlayer(silent, raidSeconds) };
+  return { update, getState, reset, goHome, activateHallway, distractAt, alarm: (silent = false, raidSeconds = 0) => alertPlayer(silent, raidSeconds) };
 }

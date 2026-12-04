@@ -65,7 +65,7 @@ const GUARD = { x1: 6, x2: 16, z1: 62, z2: 72, h: 3.2 };        // 门卫岗亭
 const HILL = { x1: -104, x2: -74, z1: 20, z2: 56 };             // 后山（本轮只留一片空地 + 终点旗）
 const LINK1 = { x1: 21.5, x2: 26, z1: 3.4, z2: 13, y: 0.9 };    // 1F 架空连廊
 
-export function buildCampus(scene, world) {
+export function buildCampus(scene, world, random = Math.random) {
   const B = createBuilder(scene, world);
   const { box, slab, wallX, wallZ, winFrame, stairs, rail, arcLine, cyl, cone, collider, finish } = B;
 
@@ -1735,11 +1735,11 @@ export function buildCampus(scene, world) {
       cyl(bx, GY + 0.17, z1 + 4.0, 0.34, 0.07, { noCollide: true, ink: INK.BLACK, seg: 10 });
       cyl(bx, GY + 0.17, z1 + 2.8, 0.34, 0.07, { noCollide: true, ink: INK.BLACK, seg: 10 });
       box(bx, GY + 0.36, z1 + 3.4, 0.06, 0.11, 1.3, { noCollide: true, ink: INK.RED });
-      if (Math.random() < 0.2) continue;
-      const electric = Math.random() < 0.45;
+      if (random() < 0.2) continue;
+      const electric = random() < 0.45;
       const g = new THREE.Group();
       g.position.set(bx + 0.35, PY, z1 + 3.4);
-      const color = makeInkMaterial({ ink: colors[Math.floor(Math.random() * colors.length)] });
+      const color = makeInkMaterial({ ink: colors[Math.floor(random() * colors.length)] });
       const part = (w, h, d, x, y, z, mat = color) => {
         const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
         mesh.position.set(x, y, z); g.add(mesh); return mesh;
@@ -2388,18 +2388,15 @@ export function buildCampus(scene, world) {
     const r = box(x, y, z, 0.46, 0.05, 0.32, { dynamic: true, noCollide: true, ink });
     pickups.push({ name, pos: new THREE.Vector3(x, y, z), mesh: r.mesh, taken: false });
   };
-  // 小卖部柜台上：一包辣条。
-  // 用户要求"去小卖部买一包辣条"，所以这里不再是走过去按 F 直接进背包的拾取物，
-  // 而是柜台上的一个交互点：label「买一包辣条」，按 F 才给。
-  // 不引入货币系统（游戏里没有钱包和数值，加一套会牵动 HUD 与存档）。
+  // 小卖部柜台上的可乐。走近柜台按 F 购买。
   const snackPos = new THREE.Vector3(SHOP.x2 - 1.5, GY + 1.12, (SHOP.z1 + SHOP.z2) / 2 + 2.2);
   {
-    const r = box(snackPos.x, snackPos.y, snackPos.z, 0.46, 0.05, 0.32,
+    const r = box(snackPos.x, snackPos.y + 0.10, snackPos.z, 0.13, 0.25, 0.13,
       { dynamic: true, noCollide: true, ink: INK.RED });
     interactables.push({
-      id: 'shop-spicy-snack',
+      id: 'shop-cola',
       type: 'buy',
-      label: '买一包辣条',
+      label: '买一瓶可乐',
       mesh: r.mesh,
       isNearby(player) {
         const p = player.body.pos;

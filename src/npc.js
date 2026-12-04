@@ -187,10 +187,21 @@ export function setTeacherPointing(group, pointing) {
   const rig = teacherRigs.get(group);
   if (!rig) return;
   rig.arms[1].rotation.x = pointing ? -Math.PI / 2 : 0;
+  rig.arms[1].rotation.z = 0;
   rig.forearms[1].rotation.x = 0;
   rig.chalk.visible = !pointing;
   rig.finger.visible = pointing;
   group.userData.pointing = pointing;
+}
+
+// 板书用老师手里的粉笔，离开板书状态时把转动交还给点名和追逐逻辑。
+export function setTeacherBoardWriting(group, time = null) {
+  const rig = teacherRigs.get(group);
+  if (!rig || group.userData.pointing) return;
+  const writing = time !== null;
+  rig.arms[1].rotation.x = writing ? 1.38 + Math.sin(time * 11) * 0.08 : 0;
+  rig.arms[1].rotation.z = writing ? Math.sin(time * 7) * 0.16 : 0;
+  rig.forearms[1].rotation.x = writing ? 0.66 : 0;
 }
 
 // 行走动画：迈腿（thighs/shins 交替摆动）。不触碰手臂，避免与指人/板书姿态冲突。
@@ -520,17 +531,12 @@ export function buildFloorDirector(scene, options = {}) {
 // 站姿人形，身高约 1.6m（头顶 y≈1.6）。只给远景队形用 —— 三十个学生，
 // 不需要 buildTeacher 那套带 rig 的关节（那套一个模型几百个 mesh，三十个直接爆）。
 // 所以这里照 school.js 的 seatedStudent 思路：球 + 管拼完，按材质合并成一个 mesh。
-// palette：给"五彩斑斓"那位朋友用。渲染器只有 6 种 ink、材质不透明，
-// 做不了花布纹理，只能把躯干 / 两袖 / 两裤腿拆成 5 种不同颜色拼出来。
-// spiky：刺头。头顶插一圈朝外斜的黑色圆锥 —— 和普通学生的圆盖头区分开。
-function standingStudent(ink, { palette = null, spiky = false } = {}) {
+function standingStudent({ spiky = false } = {}) {
   const g = new THREE.Group();
-  const mats = palette ? palette.map(color => makeInkMaterial({ ink: color, fill: true })) : null;
-  const cloth = mats ? mats[0] : makeInkMaterial({ ink, fill: true });
-  const sleeveL = mats ? mats[1] : cloth;
-  const sleeveR = mats ? mats[2] : cloth;
-  const legL = mats ? mats[3] : cloth;
-  const legR = mats ? mats[4] : cloth;
+  // 墨线渲染的高亮无填色面保留纸白，用石墨墨色描边。
+  const cloth = spiky
+    ? makeInkMaterial({ ink: INK.RED, fill: true })
+    : makeInkMaterial({ ink: INK.BLACK, shadeScale: 0, shadeBias: 1 });
   const skin = makeInkMaterial({ ink: INK.ORANGE, shadeBias: 0.12 });
   const dark = makeInkMaterial({ ink: INK.BLACK, fill: true });
   const limb = (a, b, radius, material = cloth) => {
@@ -550,9 +556,8 @@ function standingStudent(ink, { palette = null, spiky = false } = {}) {
   };
   // 两条腿：髋 0.82 → 膝 0.44 → 踝 0.06，鞋是一块压扁的黑球
   for (const side of [-1, 1]) {
-    const leg = side < 0 ? legL : legR;
-    limb([side * 0.10, 0.82, 0], [side * 0.11, 0.44, 0.01], 0.058, leg);
-    limb([side * 0.11, 0.44, 0.01], [side * 0.12, 0.06, 0], 0.048, leg);
+    limb([side * 0.10, 0.82, 0], [side * 0.11, 0.44, 0.01], 0.058);
+    limb([side * 0.11, 0.44, 0.01], [side * 0.12, 0.06, 0], 0.048);
     ball(side * 0.12, 0.045, -0.055, 0.095, 0.05, 0.16, dark);
   }
   // 躯干（校服）
@@ -580,9 +585,8 @@ function standingStudent(ink, { palette = null, spiky = false } = {}) {
   }
   // 两臂自然下垂，袖子同校服色，手是肤色小球
   for (const side of [-1, 1]) {
-    const sleeve = side < 0 ? sleeveL : sleeveR;
-    limb([side * 0.19, 1.18, 0], [side * 0.215, 0.90, 0.01], 0.045, sleeve);
-    limb([side * 0.215, 0.90, 0.01], [side * 0.22, 0.66, 0.02], 0.038, sleeve);
+    limb([side * 0.19, 1.18, 0], [side * 0.215, 0.90, 0.01], 0.045);
+    limb([side * 0.215, 0.90, 0.01], [side * 0.22, 0.66, 0.02], 0.038);
     ball(side * 0.22, 0.62, 0.02, 0.045, 0.055, 0.04, skin);
   }
   // 按材质合并（和 seatedStudent 一样的收尾，避免一个学生十几个 draw call）
@@ -604,13 +608,8 @@ function standingStudent(ink, { palette = null, spiky = false } = {}) {
 }
 
 // ---- 操场上的体育课 ----
-// 用户要求：体育老师站在 origin，面向 -x（rotationY = PI/2），
-// 他前方 5 米处排三排、每排十个、面向 +x 的站立学生。
-// 老师面向 -x、学生面向 +x —— 学生正对着老师，是正常的上课队形。
-//
-// friendIndex：五彩刺头那位朋友坐在哪个格子上（默认第一排中间偏右）。
-// 混进队伍这套玩法需要知道每个学生的 (row, col) 与站位，所以每个 group 上挂
-// userData = { row, col, home, baseVisible }，并把 slots 数组一起返回。
+// 创建体育课模型。学生的实际休息位置由 pe-class.js 在开局分配。
+// 保留模型索引与原站位数据给已有调试调用。
 export function buildPeClass(scene, {
   origin = new THREE.Vector3(107.59, -0.02, -8.95),
   teacherRotationY = Math.PI / 2,
@@ -631,16 +630,12 @@ export function buildPeClass(scene, {
   const students = [];
   const slots = [];
   const cx = origin.x - gapToFirst;
-  const inks = [INK.BLUE, INK.PINK, INK.GREEN, INK.BLUE, INK.PINK];
-  // 五彩：躯干 / 左袖 / 右袖 / 左裤腿 / 右裤腿，五种颜色互不相同。
-  const FRIEND_PALETTE = [INK.RED, INK.GREEN, INK.BLUE, INK.PINK, INK.ORANGE];
+
   for (let r = 0; r < rows; r += 1) {
     for (let c = 0; c < perRow; c += 1) {
       const index = r * perRow + c;
       const isFriend = index === friendIndex;
-      const model = isFriend
-        ? standingStudent(INK.RED, { palette: FRIEND_PALETTE, spiky: true })
-        : standingStudent(inks[index % inks.length]);
+      const model = standingStudent({ spiky: isFriend });
       const home = new THREE.Vector3(
         cx - r * rowGap,
         origin.y,

@@ -8,7 +8,8 @@ const G = 26;
 const WALK = 3.3, RUN = 5.6, CROUCH_SPEED = 1.85;
 const JUMP = 7.6;               // 约 1.1m 起跳高度
 const STAND_H = 1.75;
-const CROUCH_H = 0.72;          // 低于课桌(0.74)，蹲下才真的藏得住
+const CROUCH_H = 0.64;          // 给桌斗下方留出 0.03m 净空
+const CONTACT_MARGIN = 0.01;   // 将已被物理引擎分离的碰撞面纳入本帧接触检测
 const EYE_STAND = 1.58, EYE_CROUCH = 0.5;
 const ACCEL = 13;
 // 扛着废椅子时的移速倍率（用户要求「身上有椅子时移动速度降低」）。
@@ -65,6 +66,7 @@ export class Player {
     this.jumpNoiseT = 0;
     // 上一帧是否在空中，用来识别"刚落地"这一刻。
     this.wasAirborne = false;
+    this.hitClassroomDesk = false;
   }
 
   // 钻进垃圾桶：位置锁死在桶里，只允许小幅转头 —— 用户要的"通过一条缝观察外面"。
@@ -176,6 +178,7 @@ export class Player {
 
   update(dt, input) {
     const b = this.body;
+    this.hitClassroomDesk = false;
 
     // ---- 视角 ----
     this.yaw -= input.mouseDX * 0.0023;
@@ -294,6 +297,22 @@ export class Player {
     // ---- 重力 + 碰撞 ----
     b.vel.y -= G * dt;
     this.world.moveBody(b, dt);
+    if (b.hitWall || b.hitCeiling || b.landVel < -1) {
+      const { x, y, z } = b.pos;
+      const { x: nx, z: nz } = b.wallNormal;
+      const w = b.halfW;
+      const low = {
+        x: x - w - (nx > 0 ? CONTACT_MARGIN : 0),
+        y: y - (b.landVel < -1 ? CONTACT_MARGIN : 0),
+        z: z - w - (nz > 0 ? CONTACT_MARGIN : 0),
+      };
+      const high = {
+        x: x + w + (nx < 0 ? CONTACT_MARGIN : 0),
+        y: y + b.height + (b.hitCeiling ? CONTACT_MARGIN : 0),
+        z: z + w + (nz < 0 ? CONTACT_MARGIN : 0),
+      };
+      this.hitClassroomDesk = this.world.query(low, high).some(box => box.data.tag === 'classroom-desk');
+    }
     if (b.pos.y < -30) this.teleport(this.spawn, this.startYaw);
 
     // ---- 落地这一声 ----

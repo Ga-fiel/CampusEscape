@@ -101,6 +101,20 @@ export function createInventory({ scene, document, level, campus, onPickup = nul
     return { selected, slots: slots.map(item => item ? { ...item } : null) };
   }
 
+  function replaceSelected(id, name) {
+    if (!slots[selected]) return false;
+    slots[selected] = id === null ? null : { id, name };
+    renderUI();
+    return true;
+  }
+
+  function restore({ selected: index, slots: savedSlots }) {
+    for (let i = 0; i < slots.length; i++) {
+      slots[i] = savedSlots[i] ? { ...savedSlots[i] } : null;
+    }
+    select(index);
+  }
+
   function reset() {
     slots.fill(null);
     selected = 0;
@@ -116,5 +130,9 @@ export function createInventory({ scene, document, level, campus, onPickup = nul
   }
 
   reset();
-  return { interactables: items.map(item => item.interactable), add, remove, has: id => slots.some(item => item?.id === id), update, select, getState, reset };
+  return {
+    interactables: items.map(item => item.interactable), add, remove,
+    has: id => slots.some(item => item?.id === id),
+    selectedItem: () => slots[selected], replaceSelected, update, select, getState, restore, reset,
+  };
 }

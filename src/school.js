@@ -68,40 +68,67 @@ const ROOMS = [
 const CLASSROOM = { x1: -14, x2: 0, z1: Z0, z2: 0, floor: 2 };  // 主教室平面矩形 + 所在层
 const SEAT = new THREE.Vector3(-6.98, 2 * FH + 0.05, -8.4);
 
-// 坐姿同学：面向 -z，调用方转向教室的 +x 黑板方向。
-function seatedStudent(ink, sleeping) {
+// 同学模型面向 -z，调用方转向教室的 +x 黑板方向。
+function studentPose(ink, pose) {
   const g = new THREE.Group();
   const mat = makeInkMaterial({ ink });
   const dark = makeInkMaterial({ ink: INK.BLACK });
-  const limb = (a, b, radius, material = mat) => {
+  const joints = [];
+  const joint = (x, y) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(x, y, 0);
+    joints.push(pivot);
+    return pivot;
+  };
+  const limb = (a, b, radius, material = mat, parent = g) => {
     const start = new THREE.Vector3(...a);
     const end = new THREE.Vector3(...b);
     const curve = new THREE.QuadraticBezierCurve3(
       start, start.clone().add(end).multiplyScalar(0.5).add(new THREE.Vector3(0, -0.012, 0)), end
     );
-    g.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 4, radius, 5, false), material));
+    parent.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 4, radius, 5, false), material));
   };
-  const ball = (x, y, z, sx, sy, sz, material = mat) => {
+  const ball = (x, y, z, sx, sy, sz, material = mat, parent = g) => {
     const mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 7), material);
     mesh.position.set(x, y, z);
     mesh.scale.set(sx, sy, sz);
-    g.add(mesh);
+    parent.add(mesh);
     return mesh;
   };
-  for (const side of [-1, 1]) {
-    limb([side * 0.12, 0.53, 0], [side * 0.15, 0.59, -0.29], 0.055);
-    limb([side * 0.15, 0.59, -0.29], [side * 0.15, 0.12, -0.38], 0.045);
-    ball(side * 0.15, 0.07, -0.46, 0.10, 0.055, 0.17, dark);
-  }
-  if (sleeping) {
-    limb([0, 0.53, 0], [0, 0.79, -0.18], 0.11);
-    ball(0, 0.84, -0.48, 0.20, 0.11, 0.32);
-    ball(0, 0.89, -0.77, 0.16, 0.135, 0.14);
+  if (pose === 'stand') {
+    ball(0, 1.12, 0, 0.19, 0.28, 0.15);
+    ball(0, 1.37, -0.02, 0.085, 0.09, 0.075);
+    ball(0, 1.52, -0.05, 0.16, 0.17, 0.15);
+    ball(0, 1.62, -0.035, 0.165, 0.09, 0.15, dark);
+    ball(0, 1.51, -0.185, 0.045, 0.05, 0.055);
     for (const side of [-1, 1]) {
-      limb([side * 0.16, 0.82, -0.31], [side * 0.19, 0.79, -0.61], 0.04);
-      limb([side * 0.19, 0.79, -0.61], [side * 0.10, 0.78, -0.79], 0.035);
+      const leg = joint(side * 0.12, 0.92);
+      limb([side * 0.12, 0.92, 0], [side * 0.15, 0.51, -0.01], 0.065, mat, leg);
+      limb([side * 0.15, 0.51, -0.01], [side * 0.15, 0.12, 0.02], 0.05, mat, leg);
+      ball(side * 0.15, 0.07, -0.07, 0.10, 0.06, 0.15, dark, leg);
+      const arm = joint(side * 0.17, 1.27);
+      limb([side * 0.17, 1.27, 0], [side * 0.23, 1.06, 0.01], 0.045, mat, arm);
+      limb([side * 0.23, 1.06, 0.01], [side * 0.23, 0.88, -0.08], 0.04, mat, arm);
+    }
+  } else if (pose === 'squat') {
+    ball(0, 0.58, -0.09, 0.19, 0.25, 0.15);
+    ball(0, 0.79, -0.16, 0.085, 0.09, 0.075);
+    ball(0, 0.91, -0.18, 0.16, 0.17, 0.15);
+    ball(0, 1.01, -0.165, 0.165, 0.09, 0.15, dark);
+    ball(0, 0.90, -0.315, 0.045, 0.05, 0.055);
+    for (const side of [-1, 1]) {
+      limb([side * 0.12, 0.39, 0.04], [side * 0.20, 0.38, -0.26], 0.065);
+      limb([side * 0.20, 0.38, -0.26], [side * 0.18, 0.10, -0.17], 0.05);
+      ball(side * 0.18, 0.06, -0.23, 0.10, 0.06, 0.15, dark);
+      limb([side * 0.16, 0.70, -0.11], [side * 0.21, 0.48, -0.23], 0.045);
+      limb([side * 0.21, 0.48, -0.23], [side * 0.16, 0.48, -0.39], 0.04);
     }
   } else {
+    for (const side of [-1, 1]) {
+      limb([side * 0.12, 0.53, 0], [side * 0.15, 0.59, -0.29], 0.055);
+      limb([side * 0.15, 0.59, -0.29], [side * 0.15, 0.12, -0.38], 0.045);
+      ball(side * 0.15, 0.07, -0.46, 0.10, 0.055, 0.17, dark);
+    }
     ball(0, 0.78, -0.06, 0.19, 0.28, 0.15);
     ball(0, 1.03, -0.09, 0.085, 0.09, 0.075);
     ball(0, 1.18, -0.12, 0.16, 0.17, 0.15);
@@ -113,24 +140,42 @@ function seatedStudent(ink, sleeping) {
       ball(side * 0.17, 0.80, -0.56, 0.045, 0.025, 0.055);
     }
   }
-  const geometries = new Map();
-  for (const mesh of g.children) {
-    mesh.updateMatrix();
-    mesh.geometry.applyMatrix4(mesh.matrix);
-    if (!geometries.has(mesh.material)) geometries.set(mesh.material, []);
-    geometries.get(mesh.material).push(mesh.geometry);
+  for (const group of [g, ...joints]) {
+    const geometries = new Map();
+    for (const mesh of group.children) {
+      mesh.updateMatrix();
+      mesh.geometry.applyMatrix4(mesh.matrix);
+      if (!geometries.has(mesh.material)) geometries.set(mesh.material, []);
+      geometries.get(mesh.material).push(mesh.geometry);
+    }
+    group.clear();
+    for (const [material, parts] of geometries) {
+      const geometry = mergeGeometries(parts);
+      for (const part of parts) part.dispose();
+      geometry.translate(-group.position.x, -group.position.y, 0);
+      geometry.computeBoundingSphere();
+      group.add(new THREE.Mesh(geometry, material));
+    }
   }
-  g.clear();
-  for (const [material, parts] of geometries) {
-    const geometry = mergeGeometries(parts);
-    for (const part of parts) part.dispose();
-    geometry.computeBoundingSphere();
-    g.add(new THREE.Mesh(geometry, material));
+  if (joints.length) {
+    g.add(...joints);
+    const cycle = 2 * Math.PI;
+    let phase = 0;
+    function applyPhase(next) {
+      phase = Number.isFinite(next) ? THREE.MathUtils.euclideanModulo(next, cycle) : 0;
+      const swing = Math.sin(phase) * 0.42;
+      for (const [index, pivot] of joints.entries()) {
+        pivot.rotation.x = (index === 0 || index === 3) ? swing : -swing;
+      }
+    }
+    g.userData.setWalking = (moving, speed, dt) => applyPhase(moving ? phase + speed * dt * 5.5 : 0);
+    g.userData.getWalkingState = () => ({ phase });
+    g.userData.setWalkingState = state => applyPhase(state?.phase);
   }
   return g;
 }
 
-export function buildSchool(scene, world) {
+export function buildSchool(scene, world, random = Math.random) {
   const B = createBuilder(scene, world);
   const { box, slab, wallX, wallZ, winFrame, stairs, rail, cyl, cone, collider, finish } = B;
 
@@ -138,13 +183,15 @@ export function buildSchool(scene, world) {
   const desks = [];
   const students = [];
   const interactables = [];
+  const opening = { rearDoor: null, frontDoor: null, friend: null, classmates: [], book: null, desk: null };
   const teachers = [];
   const officeTeachers = [];
   // 落地书堆的位置（{x, z, y, w, d, h}）。办公室老师的听声判定要用它算
   // "玩家离书堆多近、跑得多快"，见 game.js 的 updateOffice()。
   const officeBooks = [];
 
-  function makeDoor(id, x, y, z, width = 1.24, height = 2.2, { swing = 1, ink = INK.RED } = {}) {
+  function makeDoor(id, x, y, z, width = 1.24, height = 2.2,
+    { swing = 1, ink = INK.RED, initiallyOpen = false } = {}) {
     const thickness = 0.12;
     const door = box(x, y, z, width, height, thickness, { dynamic: true, ink });
     const hingeX = x - width / 2;
@@ -153,7 +200,35 @@ export function buildSchool(scene, world) {
     const handle = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.12), makeInkMaterial({ ink: INK.ORANGE }));
     handle.position.set(width - 0.18, 0, 0.1);
     door.mesh.add(handle);
-    let open = false;
+    const bounds = door.collider;
+    const duration = 2.4;
+    let progress = Number(initiallyOpen);
+    let target = progress;
+
+    function applyProgress(reindex = true) {
+      const angle = THREE.MathUtils.smoothstep(progress, 0, 1) * Math.PI / 2;
+      door.mesh.rotation.y = -swing * angle;
+      const cos = progress === 1 ? 0 : Math.cos(angle);
+      const sin = Math.sin(angle);
+      const dx = thickness / 2 * sin;
+      const dz = thickness / 2 * cos;
+      const extentZ = swing * width * sin;
+      const minX = hingeX - dx;
+      const maxX = hingeX + width * cos + dx;
+      const minZ = z + Math.min(0, extentZ) - dz;
+      const maxZ = z + Math.max(0, extentZ) + dz;
+      // A moved collider stays in the same hash buckets until a bound crosses a cell edge.
+      const crossedCell = Math.floor(minX / world.cell) !== Math.floor(bounds.min.x / world.cell)
+        || Math.floor(maxX / world.cell) !== Math.floor(bounds.max.x / world.cell)
+        || Math.floor(minZ / world.cell) !== Math.floor(bounds.min.z / world.cell)
+        || Math.floor(maxZ / world.cell) !== Math.floor(bounds.max.z / world.cell);
+      bounds.min.x = minX;
+      bounds.max.x = maxX;
+      bounds.min.z = minZ;
+      bounds.max.z = maxZ;
+      if (reindex && crossedCell) world.finalize();
+    }
+
     const entry = {
       id,
       type: 'door',
@@ -165,29 +240,43 @@ export function buildSchool(scene, world) {
       width,
       height,
       floorY: y,
-      get label() { return open ? '关门' : '开门'; },
-      get isOpen() { return open; },
-      get collider() { return door.collider; },
+      get label() { return target === 1 ? '关门' : '开门'; },
+      get isOpen() { return progress === 1; },
+      get collider() { return bounds; },
       mesh: door.mesh,
       interact() {
         if (this.locked) return false;
-        open = !open;
-        door.mesh.rotation.y = open ? -swing * Math.PI / 2 : 0;
-        // 门扇闭合或转过 90° 后都与坐标轴对齐。
-        const halfX = (open ? thickness : width) / 2;
-        const halfZ = (open ? width : thickness) / 2;
-        const centerX = open ? hingeX : x;
-        const centerZ = open ? z + swing * width / 2 : z;
-        door.collider.min.x = centerX - halfX;
-        door.collider.max.x = centerX + halfX;
-        door.collider.min.z = centerZ - halfZ;
-        door.collider.max.z = centerZ + halfZ;
-        world.finalize();
+        this.setOpen(target === 0);
+      },
+      setOpen(open) {
+        progress = target = open ? 1 : 0;
+        applyProgress();
+      },
+      animateOpen(open = true) {
+        target = open ? 1 : 0;
+        return true;
+      },
+      update(dt) {
+        if (progress === target || !Number.isFinite(dt) || dt <= 0) return;
+        const remaining = target - progress;
+        const step = dt / duration;
+        progress = step >= Math.abs(remaining) ? target : progress + Math.sign(remaining) * step;
+        applyProgress();
+      },
+      getState() {
+        return { progress, target };
+      },
+      setState(state) {
+        if (!Number.isFinite(state?.progress)) return;
+        progress = THREE.MathUtils.clamp(state.progress, 0, 1);
+        target = state.target === 0 || state.target === 1 ? state.target : Math.round(progress);
+        applyProgress();
       },
     };
-    door.collider.data.door = entry;
+    bounds.data.door = entry;
+    if (initiallyOpen) applyProgress(false);
     interactables.push(entry);
-    return door;
+    return entry;
   }
 
   // 室内地面：只在白纸上画地砖格线（不铺实色，否则整个房间压成一块死蓝）
@@ -250,6 +339,54 @@ export function buildSchool(scene, world) {
     }
   }
 
+  const stairDoorGap = [1.1, 2.5, 0, 2.2];
+  // 西楼梯外墙上的门扇从楼梯间一侧解锁，向楼梯间贴墙打开。
+  const hallwayGate = (() => {
+    const [z1, z2, , height] = stairDoorGap;
+    const width = z2 - z1;
+    const x = SW.x2 - 0.03;
+    const y = (FLOORS - 1) * FH;
+    const z = (z1 + z2) / 2;
+    const thickness = 0.12;
+    const { mesh, collider: bounds } = box(x, y, z, thickness, height, width, { dynamic: true, ink: INK.RED });
+    mesh.geometry.translate(0, 0, -width / 2);
+    mesh.position.z = z2;
+    const handle = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.095, 0.12), makeInkMaterial({ ink: INK.ORANGE }));
+    handle.position.set(0, 0, 0.18 - width);
+    mesh.add(handle);
+    let open = false;
+    const entry = {
+      id: 'hallway-gate', type: 'hallwayGate', label: '查看楼梯门', mesh, x, z, floorY: y, width, height,
+      get isOpen() { return open; },
+      get collider() { return bounds; },
+      canOpenFrom(player) { return player?.body.pos.x < SW.x2; },
+      interact(player, notify) {
+        if (open) return false;
+        if (!this.canOpenFrom(player)) {
+          notify?.('从另一头关上了');
+          return false;
+        }
+        this.setState({ open: true });
+        return true;
+      },
+      getState() { return { open }; },
+      setState(state) {
+        const next = state?.open === true;
+        if (next === open) return;
+        open = next;
+        mesh.rotation.y = open ? Math.PI / 2 : 0;
+        bounds.min.x = open ? x - width : x - thickness / 2;
+        bounds.max.x = open ? x : x + thickness / 2;
+        bounds.min.z = open ? z2 - thickness / 2 : z1;
+        bounds.max.z = open ? z2 + thickness / 2 : z2;
+        world.finalize();
+      },
+    };
+    bounds.data.door = entry;
+    interactables.push(entry);
+    return entry;
+  })();
+
   // ---------------- 外墙 + 房间 ----------------
   for (let f = 0; f < FLOORS; f++) {
     const y = f * FH;
@@ -295,8 +432,8 @@ export function buildSchool(scene, world) {
     winFrame(30, y + 1.2, 1.7, Z1 - 0.24, 3.0, 'x');
 
     // 楼梯间与走廊之间的隔墙（留 1.4m 门洞）
-    wallZ(0, Z1, -28, y, FH, 0.35, [[1.1, 2.5, 0, 2.2]]);
-    wallZ(0, Z1, 26, y, FH, 0.35, [[1.1, 2.5, 0, 2.2]]);
+    wallZ(0, Z1, SW.x2, y, FH, 0.35, [stairDoorGap]);
+    wallZ(0, Z1, SE.x1, y, FH, 0.35, [stairDoorGap]);
 
     // 房间前墙（走廊侧 z=0）：前后两个门 + 四个观察窗（左右各两个）
     const walls = new Set();
@@ -316,8 +453,11 @@ export function buildSchool(scene, world) {
       for (const w of winSpans) gaps.push([w[0], w[1], 1.15, 2.6]);
       wallX(r.x1, r.x2, 0, y, FH, 0.4, gaps);
       if (!r.toilet) {
+        const main = f === CLASSROOM.floor && r.x1 === CLASSROOM.x1;
         for (let i = 0; i < doors.length; i++) {
-          makeDoor(`classroom-${f}-${r.x1}-${i}`, doors[i], y, 0);
+          const door = makeDoor(`classroom-${f}-${r.x1}-${i}`, doors[i], y, 0, undefined, undefined,
+            { initiallyOpen: main && i === 1 });
+          if (main) opening[i === 0 ? 'rearDoor' : 'frontDoor'] = door;
         }
       }
       if (!r.toilet) {
@@ -410,9 +550,12 @@ export function buildSchool(scene, world) {
     const rowsZ = [-8.4, -6.15, -3.9, -1.65];
     const chairInk = [INK.BLUE, INK.BLACK, INK.ORANGE, INK.BLACK];
     function deskAndChair(x, z) {
-      // 桌板、桌斗和四根细腿；保留桌面碰撞，不让细腿卡住玩家移动。
-      box(x, y + 0.70, z, 0.78, 0.09, 1.24, { ink: INK.ORANGE });
-      box(x - 0.03, y + 0.54, z, 0.62, 0.16, 1.02, { noCollide: true, ink: INK.BLUE });
+      const cx = x - 0.78;
+      const isPlayerSeat = main && Math.abs(cx - SEAT.x) < 0.01 && Math.abs(z - SEAT.z) < 0.01;
+      // 桌斗和桌面都有实体，桌斗下沿给 0.64m 的蹲姿留出通过空间。
+      const tag = main ? 'classroom-desk' : undefined;
+      const desktop = box(x, y + 0.70, z, 0.78, 0.09, 1.24, { dynamic: isPlayerSeat, ink: INK.ORANGE, tag });
+      box(x - 0.03, y + 0.67, z, 0.62, 0.06, 1.02, { ink: INK.BLUE, tag });
       for (const dx of [-0.30, 0.30]) {
         for (const dz of [-0.52, 0.52]) {
           box(x + dx, y, z + dz, 0.055, 0.70, 0.055, { noCollide: true, ink: INK.BLACK });
@@ -422,13 +565,21 @@ export function buildSchool(scene, world) {
       box(x - 0.30, y + 0.22, z, 0.04, 0.04, 1.04, { noCollide: true, ink: INK.BLACK });
       box(x + 0.30, y + 0.22, z, 0.04, 0.04, 1.04, { noCollide: true, ink: INK.BLACK });
 
-      const cx = x - 0.78;
-      const isPlayerSeat = main && Math.abs(cx - SEAT.x) < 0.01 && Math.abs(z - SEAT.z) < 0.01;
       const chair = box(cx, y + 0.43, z, 0.50, 0.08, 0.52, { dynamic: isPlayerSeat, noCollide: true, ink: INK.ORANGE });
       const position = new THREE.Vector3(cx, y + 0.05, z);
       if (isPlayerSeat) {
         interactables.push({ id: 'player-seat', type: 'seat', label: '坐下', mesh: chair.mesh,
           interact(player) { player.sitAt(position, -Math.PI / 2); } });
+        opening.desk = {
+          id: 'opening-desk',
+          type: 'desk',
+          label: '翻找课桌',
+          mesh: desktop.mesh,
+          // The opening flow owns the paper award and inventory checks.
+          interact() { return true; },
+        };
+        opening.book = makeOpeningBook(x, z);
+        interactables.push(opening.desk, opening.book);
       }
       box(cx - 0.22, y + 0.50, z, 0.07, 0.48, 0.52, { noCollide: true, ink: INK.ORANGE });
       for (const dx of [-0.19, 0.19]) {
@@ -456,6 +607,48 @@ export function buildSchool(scene, world) {
         if (style === 3) book(0.04, 0.39, 0.07, 0.23, 0.19, INK.BLUE);
       }
     }
+    function makeOpeningBook(x, z) {
+      const mesh = new THREE.Group();
+      mesh.position.set(x - 0.11, y + 0.791, z - 0.29);
+      const cover = new THREE.Group();
+      cover.position.y = 0.046;
+      mesh.add(cover);
+      const blue = makeInkMaterial({ ink: INK.BLUE, fill: true });
+      const paper = makeInkMaterial({ ink: INK.BLACK });
+      const rule = makeInkMaterial({ ink: INK.BLUE });
+      const part = (parent, material, w, h, d, px, py, pz) => {
+        const piece = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+        piece.position.set(px, py, pz);
+        parent.add(piece);
+      };
+      part(mesh, blue, 0.38, 0.01, 0.24, 0, 0.008, 0.12);
+      part(mesh, paper, 0.36, 0.025, 0.224, 0, 0.024, 0.12);
+      part(cover, blue, 0.38, 0.012, 0.24, 0, 0, 0.12);
+      part(cover, paper, 0.34, 0.006, 0.216, 0, -0.009, 0.12);
+      part(cover, paper, 0.15, 0.003, 0.10, 0.035, 0.007, 0.12);
+      for (const dx of [-0.10, -0.035, 0.03, 0.095]) {
+        part(mesh, rule, 0.003, 0.001, 0.14, dx, 0.037, 0.12);
+        part(cover, rule, 0.003, 0.001, 0.14, dx, -0.0125, 0.12);
+      }
+      scene.add(mesh);
+      let open = false;
+      return {
+        id: 'opening-book',
+        type: 'book',
+        get label() { return open ? '合上课本' : '翻开课本'; },
+        get isOpen() { return open; },
+        mesh,
+        interact() {
+          this.setState({ open: !open });
+          return true;
+        },
+        getState() { return { open }; },
+        setState(state) {
+          open = state?.open === true;
+          cover.rotation.x = open ? -Math.PI : 0;
+        },
+      };
+    }
     let studentIndex = 0;
     for (const x of colsX) {
       for (const z of rowsZ) {
@@ -464,24 +657,50 @@ export function buildSchool(scene, world) {
         const isPlayerSeat = main && Math.abs(chairX - SEAT.x) < 0.01 && Math.abs(z - SEAT.z) < 0.01;
         if (isPlayerSeat) continue;
         booksOnDesk(x, z, studentIndex);
-        const sleeping = studentIndex % 6 === 2 || studentIndex % 9 === 5;
+        // The closest seat to the rear exit has a clear diagonal sightline from the player seat.
+        const isFriend = main && x === colsX[0] && z === rowsZ.at(-1);
+        const ink = isFriend ? INK.GREEN : chairInk[studentIndex % chairInk.length];
+        let standing = false;
+        let squatting = false;
         const student = new THREE.Group();
-        const awakeModel = seatedStudent(chairInk[studentIndex % chairInk.length], false);
-        const sleepModel = seatedStudent(chairInk[studentIndex % chairInk.length], true);
-        awakeModel.visible = !sleeping;
-        sleepModel.visible = sleeping;
-        student.add(awakeModel, sleepModel);
-        student.userData.setSleeping = value => {
-          awakeModel.visible = !value;
-          sleepModel.visible = value;
-          student.userData.pose = value ? 'sleep' : 'read';
-        };
+        const seatedModel = studentPose(ink, 'read');
+        const standModel = isFriend ? studentPose(ink, 'stand') : null;
+        const squatModel = isFriend ? studentPose(ink, 'squat') : null;
+        student.add(seatedModel);
+        function updatePose() {
+          seatedModel.visible = !squatting && !standing;
+          if (standModel) standModel.visible = !squatting && standing;
+          if (squatModel) squatModel.visible = squatting;
+          student.userData.pose = squatting ? 'squat' : standing ? 'stand' : 'read';
+        }
+        // Older classroom logic can still request sleep; students stay seated.
+        student.userData.setSleeping = () => {};
+        if (isFriend) {
+          opening.friend = student;
+          student.add(standModel, squatModel);
+          student.userData.setToiletPose = value => {
+            squatting = !!value;
+            if (squatting) standModel.userData.setWalking(false, 0, 0);
+            updatePose();
+          };
+          student.userData.setStanding = value => {
+            standing = !!value;
+            if (!standing) standModel.userData.setWalking(false, 0, 0);
+            updatePose();
+          };
+          student.userData.setWalking = (moving, speed = 1, dt = 0) => {
+            standModel.userData.setWalking(standing && moving, speed, dt);
+          };
+          student.userData.getWalkingState = standModel.userData.getWalkingState;
+          student.userData.setWalkingState = standModel.userData.setWalkingState;
+        }
         student.userData.classroom = main;
         student.position.set(chairX, y, z);
         student.rotation.y = -Math.PI / 2;
-        student.userData.pose = sleeping ? 'sleep' : 'read';
+        updatePose();
         scene.add(student);
         students.push(student);
+        if (main) opening.classmates.push(student);
         studentIndex++;
       }
     }
@@ -634,7 +853,8 @@ export function buildSchool(scene, world) {
     box(dR + 0.07, y, OFF.z1, 0.14, 2.3, 0.46, { ink: INK.BLACK });
     box(doorC, y + 2.24, OFF.z1, DOOR_W + 0.28, 0.14, 0.46, { ink: INK.BLACK });
     // 门扇：dynamic（可开关），几何原点挪到左侧合页，绕 Y 转就是开门
-    officeDoor = makeDoor('office-door', doorC, y + 0.04, OFF.z1, DOOR_W - 0.04, DOOR_H);
+    const { mesh, collider: doorCollider } = makeDoor('office-door', doorC, y + 0.04, OFF.z1, DOOR_W - 0.04, DOOR_H);
+    officeDoor = { mesh, collider: doorCollider };
     // 门牌（门楣上方）
     box(doorC, y + 2.42, OFF.z1 + 0.26, 1.3, 0.34, 0.06, { noCollide: true, ink: INK.BLUE });
     // 北墙两扇窗
@@ -765,15 +985,15 @@ export function buildSchool(scene, world) {
     const coverInks = [INK.BLUE, INK.BLACK, INK.RED, INK.GREEN];
     for (const [index, [x, z, count]] of bookStacks.entries()) {
       const height = 0.082;
-      const books = count + Math.floor(Math.random() * 3);
+      const books = count + Math.floor(random() * 3);
       collider(x, y, z, 0.78, books * height, 0.58, { tag: 'office-books' });
       // 把书堆的位置和高度交出去：办公室老师的"听声"判定要算
       // "玩家离哪一堆书多近、走得多快"，只看碰撞标记（hitOfficeBooks）
       // 会漏掉贴着书堆擦过去、以及站在书堆边上原地踏步的情况。
       officeBooks.push({ x, z, y, w: 0.78, d: 0.58, h: books * height });
       for (let i = 0; i < books; i++) {
-        const bx = x + (Math.random() - 0.5) * 0.11;
-        const bz = z + (Math.random() - 0.5) * 0.08;
+        const bx = x + (random() - 0.5) * 0.11;
+        const bz = z + (random() - 0.5) * 0.08;
         const by = y + i * height;
         const ink = coverInks[(index + i) % coverInks.length];
         box(bx, by, bz, 0.67, 0.013, 0.5, { noCollide: true, ink, fill: true });
@@ -781,9 +1001,9 @@ export function buildSchool(scene, world) {
         box(bx, by + 0.069, bz, 0.67, 0.013, 0.5, { noCollide: true, ink, fill: true });
       }
     }
-    // ---- 老师办公桌的抽屉：请假条藏在这里，要长按翻出来 ----
+    // ---- 老师办公桌的抽屉：按 F 开始，空格停针 ----
     // 原来请假条就是桌上摆着的一张小纸片，走过去按一下 F 就拿了 ——
-    // 用户说"太容易拿到"。现在挪进抽屉：得长按搜索，而且搜索有响声风险。
+    // 用户说"太容易拿到"。现在挪进抽屉：指针停在黄区之外会发出响声。
     // 两张坐着老师的卡座各一个抽屉，请假条随机在其中一张里。
     // 坐标都取在卡座边缘外沿一点（卡座是 3×3，中心分别在 (27.6,20.4) 和 (16.4,15.6)），
     // 玩家站在桌边就能翻，但翻出响声老师一定听得见 —— 这就是这个机制的压力来源。
@@ -807,8 +1027,7 @@ export function buildSchool(scene, world) {
           const p = player.body.pos;
           return Math.abs(p.y - y) < 1.2 && Math.hypot(p.x - spot.x, p.z - spot.z) < 1.6;
         },
-        // 真正的搜索在 game.js 里（要长按、要走搜索节奏、要判响声），
-        // 这里只作为"可交互标记"存在。
+        // 搜索和停针判定由 game.js 处理。
         interact() {
           return true;
         },
@@ -851,32 +1070,23 @@ export function buildSchool(scene, world) {
   const saves = [];
   for (let f = 0; f < FLOORS; f++) saves.push(new THREE.Vector3(20.0, f * FH + 0.05, -1.5));
 
-  // ---------------- 可拾取道具 ----------------
-  const mkItem = (name, x, y, z, ink) => {
-    const r = box(x, y, z, 0.46, 0.05, 0.32, { dynamic: true, noCollide: true, ink });
-    pickups.push({ name, pos: new THREE.Vector3(x, y, z), mesh: r.mesh, taken: false });
-  };
-  const paperSpots = desks.filter((d) => d.x <= -9 && d.z <= -4.8);
-  const pick = paperSpots[Math.floor(Math.random() * paperSpots.length)];
-  mkItem('数学试卷', pick.x, 2 * FH + 0.75, pick.z, INK.BLUE);
-  // 请假条不再摆在这里 —— 它进了老师办公桌的抽屉（见上面 office-desk-N 交互点），
-  // 要长按搜索才翻得出来。哪个抽屉由 game.js 开局随机决定。
-
   const level = finish();
 
   return {
     playerStart: SEAT.clone(),
     seat: SEAT.clone(),
     classroom: CLASSROOM,
+    opening,
     // 厕所的平面范围（x 14~26 / z -14~-10）。教导主任的"说去厕所"倒计时
     // 要靠它判断玩家到底进没进厕所 —— 不导出的话 director-behavior 只能
     // 自己猜一组魔法数，改布局就会静默失效。
-    toiletBounds: { x1: TOI.x1, x2: TOI.x2, z1: TZ0, z2: Z0 },
+    toiletBounds: { x1: TOI.x1, x2: TOI.x2, z1: TZ0, z2: -2.2 },
     students,
     desks,
     saves,
     stairs: stairSpots,
     gate,
+    hallwayGate,
     wire: null,
     pickups,
     bounds: level.bounds,

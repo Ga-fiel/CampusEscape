@@ -4,3 +4,4 @@ _chk_*.mjs
 _t_*.mjs
 __pycache__/
 *.pyc
+doc/
