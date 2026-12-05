@@ -28,7 +28,8 @@ export const isSpectatorPath = path => path === '/admin' || path === '/admin/';
 export const isEndingPath = path => path === '/end' || path === '/end/';
 
 export function createGame({ document, window, location, performance, requestAnimationFrame, renderer, setTimeout: setTimeoutFn, clearTimeout: clearTimeoutFn,
-  resumeCheckpoint = null, resumeNeedsClick = false, onRestoreCheckpoint = null, seed = Math.floor(Math.random() * 4294967296) } = {}) {
+  resumeCheckpoint = null, resumeNeedsClick = false, onRestoreCheckpoint = null, skipWake = false,
+  seed = Math.floor(Math.random() * 4294967296) } = {}) {
   seed = resumeCheckpoint?.seed ?? seed;
   const worldRandom = createWorldRandom(seed);
   const qs = new URLSearchParams(location.search);
@@ -43,6 +44,7 @@ export function createGame({ document, window, location, performance, requestAni
   const coordinates = document.getElementById('coordinates');
   const interaction = document.getElementById('interaction');
   const start = document.getElementById('start');
+  const startButton = document.getElementById('start-button');
   const R = renderer || new InkRenderer(canvas);
   const sound = createSound(window);
   R.camera.fov = 74;
@@ -131,7 +133,7 @@ export function createGame({ document, window, location, performance, requestAni
     ShiftLeft: 'run', ShiftRight: 'run', KeyC: 'crouch',
   };
   let started = false;
-  let waitingToResume = !!resumeCheckpoint && resumeNeedsClick;
+  const waitingToResume = !!resumeCheckpoint && resumeNeedsClick;
   let copyStatus = '';
   let copyStatusUntil = 0;
   let suspicion = 0;
@@ -159,6 +161,11 @@ export function createGame({ document, window, location, performance, requestAni
   const ownDeskX = level.seat.x + 0.78;
   const ownDeskZ = level.seat.z;
   let elapsedPlay = 0;
+  const classDuration = 18 * 60 * 1000;
+  const countdownEl = document.getElementById('class-countdown');
+  let classDeadline = resumeCheckpoint?.classDeadline ?? null;
+  let countdownRemaining = classDeadline === null ? classDuration : Math.max(0, classDeadline - Date.now());
+  let countdownLast = performance.now();
   let recoveries = 0;
   let questions = 0;
   let hidingVisits = 0;
@@ -335,6 +342,34 @@ export function createGame({ document, window, location, performance, requestAni
     endingEl.classList.add('open');
     if (document.pointerLockElement === canvas) document.exitPointerLock();
   }
+  function startCountdown() {
+    if (classDeadline !== null) return;
+    countdownRemaining = Math.max(0, classDuration - (resumeCheckpoint?.elapsedPlay ?? 0) * 1000);
+    classDeadline = Date.now() + countdownRemaining;
+    countdownLast = performance.now();
+  }
+  function updateCountdown() {
+    if (classDeadline === null) return false;
+    const now = performance.now();
+    countdownRemaining = Math.max(0, Math.min(countdownRemaining - Math.max(0, now - countdownLast), classDeadline - Date.now()));
+    countdownLast = now;
+    classDeadline = Date.now() + countdownRemaining;
+    const seconds = Math.ceil(countdownRemaining / 1000);
+    if (countdownEl) countdownEl.textContent = `下课倒计时：${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+    if (countdownRemaining > 0) return false;
+    if (ended !== '下课了') {
+      ended = '下课了';
+      pendingRecovery = null;
+      clearInput();
+      dialogue = null;
+      dialogueEl.classList.remove('open');
+      map.close();
+      start.classList.add('hide');
+      document.getElementById('wake-overlay')?.classList.remove('open');
+      showEnding('下课了', [{ text: '从头开始', primary: true, onSelect: restartPlay }]);
+    }
+    return true;
+  }
   function playEnding(reason) {
     if (ended) return;
     ended = reason;
@@ -346,6 +381,15 @@ export function createGame({ document, window, location, performance, requestAni
     if (document.pointerLockElement === canvas) document.exitPointerLock();
     endingSequence = createEndingSequence({ document, canvas, renderer: R, campus });
     endingSequence.start();
+  }
+  function restartPlay() {
+    if (!location.href) {
+      location.reload();
+      return;
+    }
+    const url = new URL(location.href);
+    url.searchParams.set('restart', '');
+    location.replace(url.href);
   }
   // 被抓 = 真死，不是"拎回座位继续"。没存过档就只能重来，
   // 存过档才让你选回存档点还是从头开始。
@@ -363,7 +407,8 @@ export function createGame({ document, window, location, performance, requestAni
         hint: '恢复刚离开教室时的世界状态',
         primary: !savedCheckpoint,
         onSelect: () => {
-          if (!(onRestoreCheckpoint ?? (snapshot => reloadClassroomCheckpoint(window, location, snapshot)))(classroomCheckpoint)) {
+          if (updateCountdown()) return;
+          if (!(onRestoreCheckpoint ?? (snapshot => reloadClassroomCheckpoint(window, location, snapshot)))({ ...classroomCheckpoint, classDeadline })) {
             document.getElementById('ending-text').textContent = `${reason}\n\n存档暂时读不出来。`;
           }
         },
@@ -375,14 +420,15 @@ export function createGame({ document, window, location, performance, requestAni
         hint: savedCheckpoint.name,
         primary: true,
         onSelect: () => {
+          if (updateCountdown()) return;
           ended = null;
           endingEl.classList.remove('open');
           recover(reason);
         },
       });
-      options.push({ text: '从头开始', hint: '胜败乃常事，我要重来夺回一切', onSelect: () => location.reload() });
+      options.push({ text: '从头开始', hint: '胜败乃常事，我要重来夺回一切', onSelect: restartPlay });
     } else {
-      options.push({ text: '从头开始', primary: !classroomCheckpoint, onSelect: () => location.reload() });
+      options.push({ text: '从头开始', primary: !classroomCheckpoint, onSelect: restartPlay });
     }
     const tail = savedCheckpoint ? `存档点：${savedCheckpoint.name}` :
       classroomCheckpoint ? '存档点：教室后门' : '还没有存档。';
@@ -490,6 +536,7 @@ export function createGame({ document, window, location, performance, requestAni
   let gateApproached = false;
 
   function win(route) {
+    if (ended || updateCountdown()) return;
     sound.cue('success');
     const seconds = Math.floor(elapsedPlay);
     const time = `${Math.floor(seconds / 60)} 分 ${String(seconds % 60).padStart(2, '0')} 秒`;
@@ -573,7 +620,7 @@ export function createGame({ document, window, location, performance, requestAni
       if (e.code === 'KeyM' && !e.repeat) { map.close(); lockPointer(); e.preventDefault(); }
       return;
     }
-    if (!started || dialogue || ended || waitingToResume || wakeSequence.active) return;
+    if (!started || dialogue || ended || wakeSequence.active) return;
     if (e.code === 'KeyM' && !e.repeat) { map.toggle(); if (!map.isOpen()) lockPointer(); e.preventDefault(); }
     if (keys[e.code]) { input[keys[e.code]] = true; e.preventDefault(); }
     if (e.code === 'Space' && !e.repeat) {
@@ -798,28 +845,58 @@ export function createGame({ document, window, location, performance, requestAni
     coordinates.textContent = performance.now() < copyStatusUntil ? copyStatus : `世界坐标  X ${p.x.toFixed(2)}  Y ${p.y.toFixed(2)}  Z ${p.z.toFixed(2)}`;
   }
   const wakeSequence = createWakeSequence({ document, camera: R.camera, player, onFinish: clearInput });
-  const showWakeUp = !spectator && !resumeCheckpoint && !qs.has('test');
+  const endingPreview = isEndingPath(location.pathname);
+  const autoStart = qs.has('test') || qs.has('autostart');
+  const showWakeUp = !spectator && !endingPreview && !autoStart && !resumeCheckpoint && !skipWake;
+  const coverCamera = R.camera.clone();
+  const coverCenterX = (campus.wall.x1 + campus.wall.x2) / 2;
+  const coverCenterZ = (campus.wall.z1 + campus.wall.z2) / 2;
+  const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+  let starting = false;
+  let last;
+  let coverStartTime;
 
-  function startPlay() {
-    started = true;
-    waitingToResume = false;
-    start.classList.add('hide');
-    if (showWakeUp) {
-      clearInput();
-      wakeSequence.start();
+  function renderCover(t) {
+    const phase = reduceMotion?.matches ? 0 : (t - coverStartTime) * 0.12;
+    coverCamera.position.set(coverCenterX - 52 + 36 * Math.sin(phase),
+      123 + 7 * Math.sin(phase * 2), coverCenterZ + 86 + 10 * Math.sin(phase));
+    coverCamera.lookAt(coverCenterX + 8, 0, coverCenterZ - 9);
+    const aspect = Math.max(0.6, Math.min(1, R.camera.aspect / 1.4));
+    const fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(26)) / aspect));
+    if (coverCamera.fov !== fov) {
+      coverCamera.fov = fov;
+      coverCamera.updateProjectionMatrix();
     }
+    R.render(reduceMotion?.matches ? coverStartTime : t, {}, coverCamera);
+  }
+
+  function startPlay(playWake = false) {
+    if (ended) return;
+    started = true;
+    starting = false;
+    last = performance.now();
+    clearInput();
+    start.classList.add('hide');
+    if (playWake) wakeSequence.start();
   }
 
   function beginPlay() {
-    if (started) return;
+    if (started || starting || ended) return;
     sound.resume();
     sound.cue('bell');
-    startPlay();
     lockPointer();
+    if (!showWakeUp) {
+      startPlay();
+      return;
+    }
+    startPlay(true);
   }
-  start.addEventListener('click', beginPlay);
+  startButton.addEventListener('click', () => {
+    if (!spectator && !endingPreview && !started && !starting && !ended) startCountdown();
+  }, { capture: true });
+  startButton.addEventListener('click', beginPlay);
   canvas.addEventListener('mousedown', () => {
-    if (started && !endingSequence && document.pointerLockElement !== canvas) lockPointer();
+    if (started && !ended && !endingSequence && document.pointerLockElement !== canvas) lockPointer();
   });
   if (spectator) {
     spectator.position.copy(player.eye);
@@ -827,9 +904,10 @@ export function createGame({ document, window, location, performance, requestAni
     document.getElementById('spectator-hud').classList.add('open');
     startPlay();
   } else if (waitingToResume) {
-    start.querySelector('h1').textContent = '已回到教室后门';
-    start.querySelector('p').textContent = '点击继续';
-  } else if (qs.has('test') || qs.has('autostart') || resumeCheckpoint) {
+    document.getElementById('start-title').textContent = '已回到教室后门';
+    startButton.textContent = '点击继续';
+    start.classList.add('resume');
+  } else if (autoStart || resumeCheckpoint) {
     startPlay();
   }
   // 截图用：?test&raid=1 开局就进搜捕，方便拍"橙色光束指示"。
@@ -1435,6 +1513,10 @@ export function createGame({ document, window, location, performance, requestAni
   }
 
   function step(dt, t, elapsed = dt) {
+    if (!spectator && !endingPreview) {
+      if (started && classDeadline === null) startCountdown();
+      if (classDeadline !== null && !endingSequence && updateCountdown()) return;
+    }
     if (endingSequence) {
       endingSequence.update(elapsed, t);
       return;
@@ -1442,6 +1524,10 @@ export function createGame({ document, window, location, performance, requestAni
     if (spectator) {
       updateSpectator(dt);
       R.render(t, {}, spectator);
+      return;
+    }
+    if (!started) {
+      renderCover(t);
       return;
     }
     if (wakeSequence.active) {
@@ -1457,10 +1543,6 @@ export function createGame({ document, window, location, performance, requestAni
       R.render(t, { hurt: 0, flash: 0, lowHp: 0 });
       input.mouseDX = 0;
       input.mouseDY = 0;
-      return;
-    }
-    if (waitingToResume) {
-      R.render(t, { hurt: 0, flash: 0, lowHp: 0 });
       return;
     }
     const openingFrame = inOpening();
@@ -1506,8 +1588,9 @@ export function createGame({ document, window, location, performance, requestAni
     input.mouseDY = 0;
   }
   updateCoordinates();
-  if (isEndingPath(location.pathname)) playEnding('成功逃离 · 预览');
-  let last = performance.now();
+  if (endingPreview) playEnding('成功逃离 · 预览');
+  last = performance.now();
+  coverStartTime = last / 1000;
   function tick() {
     requestAnimationFrame(tick);
     // ?test&raid=1：第一次 tick 才触发搜捕（RAID_TIME 那时已初始化）。

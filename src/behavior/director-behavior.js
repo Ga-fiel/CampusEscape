@@ -198,8 +198,8 @@ export function createDirectorBehavior({ world, level, player, director, invento
     return world.hasLineOfSight(eye, playerEye);
   }
 
-  function canTalk() {
-    return visibleFrom(director.position) && Math.abs(director.position.y - playerPos.y) < 0.65;
+  function canTalk(position = director.position) {
+    return Math.abs(position.y - playerPos.y) < 0.65 && visibleFrom(position);
   }
 
   // 搜捕期间能不能"伸手抓到你"。
@@ -610,24 +610,21 @@ export function createDirectorBehavior({ world, level, player, director, invento
     }
     const d = distance(playerPos);
     const seen = Math.abs(playerPos.y - director.position.y) <= 2 && visibleFrom(director.position);
-    if (d <= HALLWAY_CATCH && canTalk() && canTouch()) {
-      if (pursuitIsLethal || raidT > 0) {
-        finishDialogue(pursuitIsLethal ? '鬼鬼祟祟' : '全校搜捕中被教导主任按住了。');
-      } else beginQuestion();
+    // 盘问使用眼位视线，伸手抓人还需要低位无遮挡。
+    if (d <= HALLWAY_CATCH && canTalk() && (!pursuitIsLethal || canTouch())) {
+      if (pursuitIsLethal) finishDialogue('鬼鬼祟祟');
+      else beginQuestion();
       return;
     }
-    if (seen) {
-      if (mode !== 'chasing') changeMode('chasing');
-      lastSeen.copy(playerPos);
-    } else {
-      if (mode !== 'searching') changeMode('searching');
-      if ((pursuitDistance >= MIN_PURSUIT_DISTANCE && d >= SEARCH_GIVE_UP) ||
-          pursuitStalled >= BLOCKED_SEARCH_LIMIT) {
-        loseHallwayPursuit();
-        return;
-      }
+    if ((pursuitStalled >= BLOCKED_SEARCH_LIMIT && (!seen || !pursuitIsLethal)) ||
+        (!seen && pursuitDistance >= MIN_PURSUIT_DISTANCE && d >= SEARCH_GIVE_UP)) {
+      loseHallwayPursuit();
+      return;
     }
-    moveTo(lastSeen, HALLWAY_CATCH - 0.2, CHASE_SPEED, dt);
+    const next = seen ? 'chasing' : 'searching';
+    if (mode !== next) changeMode(next);
+    if (seen) lastSeen.copy(playerPos);
+    moveTo(lastSeen, HALLWAY_CATCH - 0.2, CHASE_SPEED, dt, seen && !pursuitIsLethal ? canTalk : undefined);
   }
 
   function activateHallway() {
@@ -768,6 +765,7 @@ export function createDirectorBehavior({ world, level, player, director, invento
       // 追猎那套代码根本没机会跑（实测 alerting 之后立刻变 watching）。
       // 现在只有"真的躲起来了"（隔间 / 垃圾桶 / 蹲花坛）才算甩掉他。
       if (!raidT && isHidden()) disengage();
+      else if (hallwayOpening && raidT <= 0 && distance(playerPos) <= HALLWAY_CATCH && canTalk()) beginQuestion();
       // 搜捕期间不等 ALERT_TIME 站定瞪人，立刻转追击 —— 用户要的是"全员往你这边赶"。
       else if (raidT > 0 || timer <= 0) changeMode('chasing');
       // 用户要求（m11096）「让他在警告状态就已经可以开始追人」：

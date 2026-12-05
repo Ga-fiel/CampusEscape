@@ -229,7 +229,8 @@ export function createBuilder(scene, world) {
       const t = i / n;
       box(x1 + (x2 - x1) * t, y, z1 + (z2 - z1) * t, bw, 0.9, bw, { noCollide: true, ink: o.ink });
     }
-    collider(cx, y, cz, ax ? len : w, 1.0, ax ? w : len, { noShoot: true });
+    // 护栏默认 1.0m 高碰撞；外廊等需要"防踩踏 / 防翻越"的调用传 collisionHeight 抬高空气墙。
+    collider(cx, y, cz, ax ? len : w, o.collisionHeight ?? 1.0, ax ? w : len, { noShoot: true });
   }
 
   // 地面弧线：篮球场三分线 / 罚球圈、跑道弯道等。

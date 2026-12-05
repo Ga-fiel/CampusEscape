@@ -24,4 +24,11 @@ window.addEventListener('unhandledrejection', (e) => {
 const { createGame, isSpectatorPath, isEndingPath } = await import('./game.js');
 const preview = isSpectatorPath(location.pathname) || isEndingPath(location.pathname);
 const resumeCheckpoint = preview ? null : takeClassroomCheckpoint(window);
-createGame({ document, window, location, performance, requestAnimationFrame, resumeCheckpoint, resumeNeedsClick: true }).run();
+const url = new URL(location.href);
+const skipWake = url.searchParams.has('restart');
+if (skipWake) {
+  url.searchParams.delete('restart');
+  window.history.replaceState(window.history.state, '', url.href);
+}
+createGame({ document, window, location, performance, requestAnimationFrame,
+  resumeCheckpoint, resumeNeedsClick: true, skipWake }).run();

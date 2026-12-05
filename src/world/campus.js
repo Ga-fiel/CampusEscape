@@ -1128,23 +1128,26 @@ export function buildCampus(scene, world, random = Math.random) {
     }
     box(cx, goalY, cz, 0.06, 0.014, inz2 - inz1, { noCollide: true, ink: INK.BLACK });
     // 看台（操场南侧，5 级，带顶棚）
-    for (let i = 0; i < 5; i++) {
-      box(74, GY + i * 0.46, z2 + 1.2 + i * 1.7, 34, 0.46, 1.7, { ink: INK.BLUE });
+    const standX = 74, standWidth = 34, startZ = z2 + 0.35;
+    const stepCount = 5, run = 1.7, rise = 0.46;
+    const topHeight = stepCount * rise;
+    const stairEndZ = startZ + stepCount * run;
+    for (let i = 0; i < stepCount - 1; i++) {
+      box(standX, GY + i * rise, startZ + (i + 0.5) * run, standWidth, rise, run, { ink: INK.BLUE });
     }
-    for (const px of [58, 74, 90]) {
-      box(px, GY + 2.3, z2 + 9.4, 0.36, 4.6, 0.36, { ink: INK.BLACK });
+    // 最高一级向 +z 加宽 4 米，台面承托顶棚的三根立柱。
+    const topDepth = run + 4;
+    box(standX, GY, stairEndZ - run + topDepth / 2, standWidth, topHeight, topDepth, { ink: INK.BLUE });
+    for (const px of [58, standX, 90]) {
+      box(px, GY + topHeight, z2 + 9.4, 0.36, 4.6, 0.36, { ink: INK.BLACK });
     }
-    box(74, GY + 6.9, z2 + 9.4, 34, 0.26, 4.2, { ink: INK.BLACK });
-    // 看台两端的上台台阶
-    // 坑：原来写 stairs(56.0, GY, z2+3.0, '+x', 5, 3.0, {run:0.36, rise:0.46})
-    // —— 沿 +x 爬升，可看台是沿 +z 一级级升高的，台阶方向整个错了，
-    // 结果是一段斜着横插进看台、哪一级都对不上的悬空梯。
-    // 现在放在看台两端外侧，沿 +z 爬，run/rise 与看台每一级严格对齐：
-    // 看台第 i 级中心 z = z2+1.2+i*1.7、顶面 = GY+(i+1)*0.46；
-    // stairs 第 i 级中心 z = startZ+(i+0.5)*run，故 startZ = z2+1.2-0.85 = z2+0.35。
-    for (const sx of [1, -1]) {
-      const baseX = sx > 0 ? 55.4 : 92.6;
-      stairs(baseX, GY, z2 + 0.35, '+z', 5, 2.2, { run: 1.7, rise: 0.46 });
+    box(standX, GY + topHeight + 4.6, z2 + 9.4, standWidth, 0.26, 4.2, { ink: INK.BLACK });
+    // 两端楼梯与各级齐平，梯顶以短平台接入最高一级。
+    const stairWidth = 2.2, landingDepth = 1.2;
+    for (const side of [-1, 1]) {
+      const stairX = standX + side * (standWidth + stairWidth) / 2;
+      stairs(stairX, GY, startZ, '+z', stepCount, stairWidth, { run, rise });
+      box(stairX, GY, stairEndZ + landingDepth / 2, stairWidth, topHeight, landingDepth, { ink: INK.BLUE });
     }
     // 操场旗杆
     cyl(x1 + 2.2, GY, z1 + 2.2, 0.1, 9.0, { ink: INK.BLACK, seg: 8 });
@@ -1781,7 +1784,7 @@ export function buildCampus(scene, world, random = Math.random) {
   // 用户反馈"学校里这两个区域有点单调"：教学楼北墙（z=-10）到北围墙（z=-22）
   // 之间是 12m × 188m 的纯空地 —— 从 3F 窗户往下看就是一大片白纸，
   // 站在地面上往北看也只有围墙和远景楼。这一带按国内中学背后的实际情况铺：
-  // 沿墙通道 + 空调外机 + 锁死的后门 + 垃圾房 + 自行车停放 + 单双杠 +
+  // 沿墙通道 + 空调外机 + 垃圾房 + 自行车停放 + 单双杠 +
   // 铅球区 + 跨栏堆放 + 食堂收货口 + 墙根灌木 + 长椅 + 消防栓 + 晾衣绳。
   {
     const NB = -10.25;                        // 教学楼北墙外表面
@@ -1795,23 +1798,12 @@ export function buildCampus(scene, world, random = Math.random) {
         { noCollide: true, ink: INK.BLACK });
     }
 
-    // ---- 教学楼北墙：一排空调外机（每间教室一台）----
-    for (let i = 0; i < 9; i++) {
-      const ax = -30 + i * 7.4;
-      if (ax > 30) break;
+    // ---- 教学楼北墙：空调外机 ----
+    for (const ax of [-22.6, -0.4, 7, 14.4, 21.8]) {
       box(ax, GY + 2.42, NB - 0.34, 0.92, 0.62, 0.5, { ink: INK.BLUE });                    // 外机
       box(ax, GY + 2.36, NB - 0.2, 1.04, 0.07, 0.72, { noCollide: true, ink: INK.BLACK });  // 支架
       box(ax, GY + 2.46, NB - 0.61, 0.84, 0.46, 0.04, { noCollide: true, ink: INK.BLACK }); // 正面格栅
       box(ax + 0.32, GY + 1.2, NB - 0.3, 0.06, 1.2, 0.06, { noCollide: true, ink: INK.BLACK }); // 排水管
-    }
-
-    // ---- 教学楼北墙：一扇锁死的后门（贴在墙面上，打不开）----
-    {
-      const dx = -16.0;
-      box(dx, GY, NB - 0.06, 1.3, 2.24, 0.14, { ink: INK.BLACK });
-      box(dx, GY, NB - 0.12, 1.5, 0.1, 0.26, { noCollide: true, ink: INK.BLACK });          // 门槛条
-      box(dx + 0.5, GY + 1.0, NB - 0.16, 0.12, 0.12, 0.12, { noCollide: true, ink: INK.ORANGE });
-      box(dx, GY + 2.36, NB - 0.18, 1.0, 0.3, 0.08, { noCollide: true, ink: INK.RED, fill: true });
     }
 
     // ---- 垃圾房（三面矮墙 + 顶 + 四个大桶）----
@@ -2154,13 +2146,14 @@ export function buildCampus(scene, world, random = Math.random) {
           { noCollide: true, ink: INK.BLACK });
       }
 
-      // 沙袋（两个挂在架子上）
-      for (let i = 0; i < 2; i++) {
-        const sx = 66.0 + i * 2.2;
-        box(sx, GY + 2.3, -3.2, 0.08, 0.4, 0.08, { ink: INK.BLACK });
-        cyl(sx, GY + 1.05, -3.2, 0.24, 1.25,
+      // 沙袋与下方支柱
+      const bagZ = -3.2, bagBottom = 1.05;
+      for (const sx of [66, 68.2]) {
+        box(sx, GY, bagZ, 0.12, bagBottom, 0.12, { ink: INK.BLACK });
+        box(sx, GY + 2.3, bagZ, 0.08, 0.4, 0.08, { ink: INK.BLACK });
+        cyl(sx, GY + bagBottom, bagZ, 0.24, 1.25,
           { ink: INK.ORANGE, seg: 10, noCollide: true });
-        box(sx, GY + 2.3, -3.2, 1.2, 0.08, 0.08,
+        box(sx, GY + 2.3, bagZ, 1.2, 0.08, 0.08,
           { noCollide: true, ink: INK.BLACK });
       }
     }

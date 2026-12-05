@@ -23,7 +23,7 @@
   <section id="victory-card" aria-labelledby="victory-title">
     <h1 id="victory-title">逃离校园</h1>
     <p id="victory-line"></p>
-    <a id="victory-restart" href="/">重开一局</a>
+    <a id="victory-restart" href="/?restart">重开一局</a>
   </section>
 </div>
 <div id="coordinates"></div>
@@ -43,6 +43,7 @@
     <div id="sports-hud" class="hud-panel" hidden></div>
   </div>
   <div class="hud-column">
+    <div id="class-countdown" class="hud-panel" aria-label="距离下课">下课倒计时：18:00</div>
     <div id="suspicion" class="hud-panel">暂时没被发现</div>
     <div id="heat-wrap" class="hud-panel">
       <div id="heat-lab"><span>全局可疑度</span><span id="heat-num">0%</span></div>
@@ -120,14 +121,33 @@
     WASD 移动 · 空格上升 · Ctrl 或 C 下降 · Shift 加速</p>
 </aside>
 <div id="wake-overlay"><p id="wake-line"></p></div>
-<div id="start">
-  <h1>逃离校园</h1>
-  <p>点击开始 · 移动鼠标环顾 · Esc 释放鼠标<br>
-    WASD 移动 · Shift 跑步 · C 蹲下 · 空格 跳跃<br>
-    F 互动 / 搜索 / 放椅子 / 翻墙 · 1–8 选择背包栏位<br>
-    M 打开地图 · 对话时按 1–4 选择选项<br>
-    先想办法从教室后门溜出去。</p>
-</div>
+<main id="start" aria-labelledby="start-title">
+  <section class="start-notebook">
+    <h1 id="start-title">逃离校园</h1>
+    <p id="start-note">先想办法从教室后门溜出去。</p>
+    <button id="start-button" type="button">开始游戏</button>
+    <section class="start-controls" aria-labelledby="start-controls-title">
+      <h2 id="start-controls-title">操作手记</h2>
+      <div class="start-controls-grid">
+        <ul>
+          <li><kbd>W A S D</kbd> 移动</li>
+          <li><kbd>鼠标</kbd> 环顾</li>
+          <li><kbd>Shift</kbd> 跑步</li>
+          <li><kbd>C</kbd> 蹲下</li>
+          <li><kbd>空格</kbd> 跳跃</li>
+          <li><kbd>Esc</kbd> 释放鼠标</li>
+        </ul>
+        <ul>
+          <li><kbd>F</kbd> 互动 / 搜索 / 翻墙</li>
+          <li><kbd>G</kbd> 放下手持道具</li>
+          <li><kbd>M</kbd> 打开地图</li>
+          <li><kbd>1–8</kbd> 选择背包栏位</li>
+          <li><kbd>1–4</kbd> 选择对话选项</li>
+        </ul>
+      </div>
+    </section>
+  </section>
+</main>
 <script type="module" src="/src/app/browser.js"></script>
 </body>
 </html>

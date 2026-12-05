@@ -456,8 +456,8 @@ export function buildSchool(scene, world, random = Math.random) {
     if (f > 0) {
       const openL = f === FLOORS - 1 ? LINK.x1 : 1e9;
       const openR = f === FLOORS - 1 ? LINK.x2 : 1e9;
-      if (openL > -28) rail(-28, Z1, Math.min(openL, 26), Z1, y, { ink: INK.BLACK, bars: 0.24, mid: true });
-      if (openR < 25.9) rail(openR, Z1, 26, Z1, y, { ink: INK.BLACK, bars: 0.24, mid: true });
+      if (openL > -28) rail(-28, Z1, Math.min(openL, 26), Z1, y, { ink: INK.BLACK, bars: 0.24, mid: true, collisionHeight: FH });
+      if (openR < 25.9) rail(openR, Z1, 26, Z1, y, { ink: INK.BLACK, bars: 0.24, mid: true, collisionHeight: FH });
     }
 
     // 走廊生活道具：垃圾桶 / 灭火器箱 / 饮水机

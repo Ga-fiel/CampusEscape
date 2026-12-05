@@ -4,6 +4,8 @@ import http.server, os, sys, webbrowser
 from urllib.parse import urlsplit
 
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
+
+
 class H(http.server.SimpleHTTPRequestHandler):
     def translate_path(self, path):
         if urlsplit(path).path in ('/admin', '/admin/', '/end', '/end/'):
