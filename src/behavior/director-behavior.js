@@ -1,6 +1,6 @@
-import * as THREE from '../vendor/three/three.module.js';
-import { setTeacherWalking } from './npc.js';
-import { createNpcNavigation, LAYER_TOL } from './npc-navigation.js';
+import * as THREE from '../../vendor/three/three.module.js';
+import { setTeacherWalking } from '../actors/npc.js';
+import { createNpcNavigation, LAYER_TOL } from '../actors/npc-navigation.js';
 
 const WEST = -25.23, EAST = 16.83, PATROL_Z = 0.54;
 // 追击速度对齐玩家：玩家跑速 RUN = 5.6，主任 5.2 —— 只慢一点点，
@@ -510,12 +510,6 @@ export function createDirectorBehavior({ world, level, player, director, invento
     const option = (text, select) => ({ text, onSelect() {
       if (mode === 'dialogue' && dialogueVersion === version) select();
     } });
-    const finish = (line, grace) => {
-      interrogationStage++;
-      cooldown = grace;
-      changeMode('returning');
-      onCue?.(`主任：${line}`);
-    };
     const run = () => {
       pursuitIsLethal = true;
       // 盘问发生在一米内，给玩家先跑出抓捕范围的机会。
@@ -524,26 +518,23 @@ export function createDirectorBehavior({ world, level, player, director, invento
       timer = SEARCH_TIME;
       changeMode('chasing');
     };
-    if (toiletSupervisionPursuit) {
-      return showDialogue({ speaker, text: '你不是去厕所吗你？', options: [
-        option('嘻嘻', () => finishDialogue('嘻嘻')),
-      ] });
-    }
     const stage = interrogationStage;
     const text = ['你在这干嘛', '你在这干嘛，不是上厕所吗？', '你到底在干什么鬼鬼祟祟的'][stage - 1];
     const options = stage === 1
       ? [option('我想去上厕所', () => {
-          // 第三关：主任不放行，而是进入监督 —— 停下脚步，盯着你确认是否真进厕所。
-          // 进厕所 = 正常解除并恢复巡逻；进厕所前跑去别处（下楼梯/进教室/去办公室等）
-          // 才触发全局追捕。这里不走通用 toiletDeadline 的定时追捕。
+          interrogationStage = 2;
           toiletSupervising = true;
-          toiletSupervisionPursuit = false;
           changeMode('watching');
-          cooldown = 0;
-          onCue?.('主任：去吧。我就在这看着你。');
+          onFade?.('主任：赶紧去，别耽误上课');
         })]
       : stage === 2
-        ? [option('没拿纸', () => finish('赶紧去拿！', 5))]
+        ? [option('没拿纸', () => {
+            interrogationStage = 3;
+            toiletSupervisionPursuit = false;
+            cooldown = 5;
+            changeMode('returning');
+            onFade?.('主任：赶紧去拿！');
+          })]
         : [option('溜了', run), option('跑！', run)];
     options.push(option('嘻嘻', () => finishDialogue('嘻嘻')));
     return showDialogue({ speaker, text, options });

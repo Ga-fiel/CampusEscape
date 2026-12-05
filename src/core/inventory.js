@@ -1,5 +1,5 @@
-import * as THREE from '../vendor/three/three.module.js';
-import { INK, makeInkMaterial } from './render.js';
+import * as THREE from '../../vendor/three/three.module.js';
+import { INK, makeInkMaterial } from '../presentation/render.js';
 
 // 请假条拆成两张（用户要求）：
 //   leave-slip-blank：办公室抽屉里搜出来的空白条，谁也没签

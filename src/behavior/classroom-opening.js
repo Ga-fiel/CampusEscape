@@ -1,6 +1,6 @@
-import * as THREE from '../vendor/three/three.module.js';
-import { setTeacherBoardWriting, setTeacherLookAt, setTeacherPointing } from './npc.js';
-import { INK, makeInkMaterial } from './render.js';
+import * as THREE from '../../vendor/three/three.module.js';
+import { setTeacherBoardWriting, setTeacherLookAt, setTeacherPointing } from '../actors/npc.js';
+import { INK, makeInkMaterial } from '../presentation/render.js';
 
 const DRAFT = 'opening-draft-paper';
 const NOTE = 'opening-note';

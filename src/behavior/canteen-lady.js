@@ -1,6 +1,6 @@
-import * as THREE from '../vendor/three/three.module.js';
-import { setTeacherLookAt, setTeacherWalking } from './npc.js';
-import { createNpcNavigation } from './npc-navigation.js';
+import * as THREE from '../../vendor/three/three.module.js';
+import { setTeacherLookAt, setTeacherWalking } from '../actors/npc.js';
+import { createNpcNavigation } from '../actors/npc-navigation.js';
 
 // 食堂阿姨：在大厅里巡一圈，隔一阵进后厨看火。
 //

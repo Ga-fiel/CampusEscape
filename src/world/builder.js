@@ -1,8 +1,8 @@
 // 场景搭建器：用轴对齐盒子拼校园，几何按墨色合并成一个 mesh，同时生成 AABB 碰撞体。
 // 相对于原项目的 level.js：抽掉了游戏内容，新增 dynamic 通道（门 / 可拾取物必须独立 mesh）。
-import * as THREE from '../vendor/three/three.module.js';
-import { mergeGeometries } from '../vendor/three/addons/utils/BufferGeometryUtils.js';
-import { makeInkMaterial, INK } from './render.js';
+import * as THREE from '../../vendor/three/three.module.js';
+import { mergeGeometries } from '../../vendor/three/addons/utils/BufferGeometryUtils.js';
+import { makeInkMaterial, INK } from '../presentation/render.js';
 
 export function createBuilder(scene, world) {
   const geos = {};
@@ -62,6 +62,22 @@ export function createBuilder(scene, world) {
   // 顶面在 y 处的水平板
   const slab = (x1, z1, x2, z2, y, t, o = {}) =>
     box((x1 + x2) / 2, y - t, (z1 + z2) / 2, x2 - x1, t, z2 - z1, o);
+
+  // 室内地面：只在白纸上画地砖格线（不铺实色，否则整个房间压成一块死蓝）
+  // 线要很细：房间进深十几米，透视后 5cm 宽的线会变成几条很粗的大斜线，
+  // 把整个地面读成"斜条纹纸"；1.2cm 刚好是纸上一根笔道。
+  function tiledFloor(x1, z1, x2, z2, y, o = {}) {
+    const step = o.step ?? 2.0;
+    const ink = o.ink ?? INK.BLACK;
+    const LW = 0.012;
+    slab(x1, z1, x2, z2, y, 0.06, { ink, noCollide: true });
+    for (let x = x1 + step; x < x2 - 0.05; x += step) {
+      box(x, y + 0.01, (z1 + z2) / 2, LW, 0.008, z2 - z1, { noCollide: true, ink });
+    }
+    for (let z = z1 + step; z < z2 - 0.05; z += step) {
+      box((x1 + x2) / 2, y + 0.01, z, x2 - x1, 0.008, LW, { noCollide: true, ink });
+    }
+  }
 
   // 沿一条轴切墙，gaps 是矩形洞 [a1, a2, yBottom, yTop]
   function wallPieces(a1, a2, h, gaps) {
@@ -291,5 +307,5 @@ export function createBuilder(scene, world) {
     return L;
   }
 
-  return { L, box, slab, wallX, wallZ, winFrame, stairs, rail, arcLine, cyl, cone, collider, finish, scene, world };
+  return { L, box, slab, tiledFloor, wallX, wallZ, winFrame, stairs, rail, arcLine, cyl, cone, collider, finish, scene, world };
 }

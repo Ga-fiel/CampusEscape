@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createHeadlessGame } from '../src/headless.js';
+import { createHeadlessGame } from '../src/app/headless.js';
 
 const FRAME = 0.05;
 const MOUSE_SENSITIVITY = 0.0023;

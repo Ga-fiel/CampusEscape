@@ -1,4 +1,4 @@
-import { makeBody } from './physics.js';
+import { makeBody } from '../core/physics.js';
 
 const radius = 0.21, height = 1.65, stepHeight = 0.23, cell = 0.3;
 

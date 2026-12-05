@@ -1,6 +1,6 @@
-import * as THREE from '../vendor/three/three.module.js';
-import { createNpcNavigation, LAYER_TOL } from './npc-navigation.js';
-import { setTeacherPointing, setTeacherWalking, setTeacherLookAt } from './npc.js';
+import * as THREE from '../../vendor/three/three.module.js';
+import { createNpcNavigation, LAYER_TOL } from '../actors/npc-navigation.js';
+import { setTeacherPointing, setTeacherWalking, setTeacherLookAt } from '../actors/npc.js';
 
 const ROUND_SPEED = 2, CHASE_SPEED = 5.2;
 const ALERT_TIME = 1.25, SEARCH_TIME = 2.4;

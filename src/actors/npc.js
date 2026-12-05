@@ -1,6 +1,6 @@
-import * as THREE from '../vendor/three/three.module.js';
-import { mergeGeometries } from '../vendor/three/addons/utils/BufferGeometryUtils.js';
-import { makeInkMaterial, INK } from './render.js';
+import * as THREE from '../../vendor/three/three.module.js';
+import { mergeGeometries } from '../../vendor/three/addons/utils/BufferGeometryUtils.js';
+import { makeInkMaterial, INK } from '../presentation/render.js';
 
 const teacherRigs = new WeakMap();
 
@@ -513,17 +513,6 @@ export function buildCanteenLady(scene, { position, rotationY = 0 } = {}) {
   const knot = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 6), white);
   knot.position.set(0, 0.06, 0.215);
   rig.head.add(knot);
-  return group;
-}
-
-// ---- 一楼教导主任 ----
-// 和三楼那位（秃顶、蓝制服、胸前红徽章）区分开：这位有头发、戴眼镜、左臂红袖章。
-export function buildFloorDirector(scene, options = {}) {
-  const group = buildDirector(scene, { bald: false, glasses: true, ...options });
-  const rig = teacherRigs.get(group);
-  const band = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.05, 0.075, 10), makeInkMaterial({ ink: INK.RED, fill: true }));
-  band.position.set(0, -0.12, 0);
-  rig.arms[0].add(band);
   return group;
 }
 

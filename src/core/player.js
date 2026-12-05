@@ -1,6 +1,6 @@
 // 精简第一人称控制器：走 / 跑 / 蹲 / 跳 / 蹲下钻低洞。
 // 相比原项目 player.js 砍掉了武器、抓钩、滑铲、墙跳、空中冲刺。
-import * as THREE from '../vendor/three/three.module.js';
+import * as THREE from '../../vendor/three/three.module.js';
 import { makeBody } from './physics.js';
 import { clamp } from './util.js';
 

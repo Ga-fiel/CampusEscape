@@ -1,4 +1,4 @@
-import * as THREE from '../vendor/three/three.module.js';
+import * as THREE from '../../vendor/three/three.module.js';
 import { createGame } from './game.js';
 
 // A presentation sink: the shared game rules can update HUD elements without a browser.

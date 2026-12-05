@@ -1,0 +1,226 @@
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #f4f1e6; }
+  body { font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; }
+  canvas#c { display: block; width: 100%; height: 100%; }
+  #coordinates { position: fixed; left: 18px; bottom: 14px; color: #1d2b6e;
+    font-size: 13px; font-variant-numeric: tabular-nums; pointer-events: none; }
+  #crosshair { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    color: #fff; font-size: 22px; text-shadow: 0 0 3px #000; pointer-events: none; }
+  #interaction { position: fixed; left: 50%; top: calc(50% + 28px); transform: translateX(-50%);
+    color: #111; font-size: 15px; text-shadow: 0 1px 3px #fff; pointer-events: none; }
+  #inventory { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+    display: flex; gap: 5px; padding: 6px; background: rgba(244,241,230,.88);
+    border: 2px solid #1d2b6e; border-radius: 7px; pointer-events: none; }
+  .inventory-slot { position: relative; width: 52px; height: 52px; border: 1px solid #8790ae;
+    border-radius: 4px; background: rgba(255,255,255,.5); color: #1d2b6e; }
+  .inventory-slot.selected { border: 2px solid #d89e25; background: #fff8dd; }
+  .inventory-slot .number { position: absolute; left: 4px; top: 2px; font-size: 11px; }
+  .inventory-slot .item { display: flex; align-items: center; justify-content: center;
+    height: 100%; padding: 10px 2px 2px; font-size: 12px; text-align: center; }
+  @media (max-width: 520px) { .inventory-slot { width: 9vw; height: 9vw; max-width: 44px; max-height: 44px; } }
+  #held-item { position: fixed; left: 50%; bottom: 89px; transform: translateX(-50%);
+    width: max-content; max-width: 90vw; padding: 5px 10px; border-radius: 5px;
+    background: #f4f1e6; color: #1d2b6e; font-size: 13px; text-align: center; pointer-events: none; }
+  #held-item:empty { display: none; }
+  #top-hud { position: fixed; inset: 14px clamp(8px, 3vw, 18px) auto; display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, .9fr); gap: 10px; align-items: start;
+    font-size: 13px; line-height: 1.5; pointer-events: none; }
+  .hud-column { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
+  .hud-column:last-child { align-items: flex-end; }
+  .hud-panel { max-width: 100%; padding: 5px 9px; border-radius: 5px;
+    background: #f4f1e6; color: #1d2b6e; overflow-wrap: anywhere; }
+  #objective { max-width: min(100%, 28rem); white-space: pre-wrap; }
+  #objective:empty, #route-progress:empty { display: none; }
+  #route-progress, #suspicion { font-variant-numeric: tabular-nums; }
+  #suspicion { font-weight: 700; text-align: right; }
+  /* 全局可疑度（0~100）：所有 NPC 的注意值、翻器材室、办公室起疑都会往里加。
+     一直显示在右上角，涨到 100 就是全校都盯着你。 */
+  #heat-wrap { width: 168px; padding: 4px 6px 5px; }
+  #heat-lab { display: flex; justify-content: space-between; font-size: 10px;
+    letter-spacing: 1px; opacity: .7; margin-bottom: 3px; }
+  #heat-bar { height: 8px; border: 1.5px solid #1d2b6e; border-radius: 2px;
+    background: rgba(244,241,230,.75); overflow: hidden; }
+  #heat-fill { height: 100%; width: 0%; background: #a01c28; transition: width .1s linear; }
+  #heat-wrap.warm #heat-fill { background: #d4641c; }
+  #heat-wrap.hot { border: 1.5px solid #a01c28; }
+  #heat-wrap.hot #heat-fill { background: #a01c28; }
+  /* 老师的注意值（0~100）：涨满就追杀。放在可疑度下面一条细条，
+     平时 0 就完全看不见，涨起来才显形。 */
+  #notice-wrap { width: 148px; padding: 4px 6px 5px; }
+  #notice-wrap.hide { display: none; }
+  #notice-lab { display: flex; justify-content: space-between; font-size: 10px;
+    letter-spacing: 1px; opacity: .7; margin-bottom: 3px; }
+  #notice-bar { height: 7px; border: 1.5px solid #1d2b6e; border-radius: 2px;
+    background: rgba(244,241,230,.75); overflow: hidden; }
+  #notice-fill { height: 100%; width: 0%; background: #a01c28; transition: width .1s linear; }
+  #notice-wrap.hot #notice-bar { border-color: #a01c28; }
+  #suspicion-notice { max-width: min(100%, 22rem); padding: 8px 10px; border: 1px solid #ffa994;
+    background: #4c1821; color: #fff7ed; white-space: pre-wrap; opacity: 0; }
+  #suspicion-notice.bump-anim { animation: noticeFade 4s ease-out; }
+  @keyframes noticeFade { 0%, 100% { opacity: 0; } 4%, 85% { opacity: 1; } }
+  /* 器材室翻找进度条：放在屏幕中间偏下，和物品栏错开。
+     平时 opacity:0 完全不占视觉，翻东西时才淡入。 */
+  #search { position: fixed; left: 50%; bottom: 104px; transform: translateX(-50%);
+    width: 230px; text-align: center; opacity: 0; transition: opacity .12s;
+    pointer-events: none; }
+  #search.on { opacity: 1; }
+  #search .lab { margin-bottom: 6px; font-size: 12px; letter-spacing: 2px;
+    color: #1d2b6e; text-shadow: 0 1px 2px #f4f1e6; }
+  /* 搜索条：白色进度 + 中间一段黄色危险区。
+     黄色区里必须松一次手，不然一路按过去会发出响声招来老师。
+     所以条子本身要能看出"哪一段是雷"——黄块垫在底层，白条压在上面。 */
+  #search-bar { position: relative; height: 11px; border: 1.5px solid #1d2b6e;
+    border-radius: 2px; background: rgba(244,241,230,.75); overflow: hidden; }
+  #search-danger { position: absolute; top: 0; bottom: 0; left: 0%; width: 0%;
+    background: #e8b93a; opacity: .85; }
+  #search-fill { position: relative; height: 100%; width: 0%;
+    background: #f7f5ec; transition: width .06s linear; }
+  /* 游标：一条竖着的黑线，标出"现在搜到哪儿了"。
+     白条推进时它跟着走，比单纯看白条长度更容易读出当前刻度 ——
+     尤其是黄区里必须松手的时候，玩家需要一条明确的参考线。 */
+  #search-cursor { position: absolute; top: -2px; bottom: -2px; left: 0%; width: 2px;
+    background: #12131a; opacity: 0; transition: left .06s linear; }
+  #search.desk-timing #search-cursor { transition: none; }
+  #search.desk-timing #search-danger { opacity: 1; }
+  /* 响声：条子闪红，告诉玩家"刚才那下被听见了"。 */
+  #search.racket #search-bar { border-color: #a01c28; }
+  #search.racket #search-fill { background: #a01c28; }
+  /* 正在危险区里还没松手：黄块变亮，加一句提示。 */
+  #search.warn #search-danger { opacity: 1; }
+  #search.warn #search-lab { color: #a01c28; }
+  /* NPC 说的话（"主任：快去快回……"）单独走这里，摆在屏幕正中央。
+     右上角那块 #suspicion-notice 只留游戏指示（目标、路线、检查点、翻找提示）。
+     两块分开的理由：台词是"人在跟你说话"，指示是"系统在告诉你下一步"，
+     混在同一行里，玩家分不清哪句要听、哪句要照做。 */
+  /* 不画框、不铺底色 —— 就一层字浮在画面正中央，和原来那版一样。
+     之前那版给了边框 + 纸色底 + 阴影，读起来像"又弹了一个窗口"，
+     而台词其实应该是"人在你面前说话"，越轻越好。 */
+  #speech { position: fixed; left: 50%; top: 40%; transform: translate(-50%, -50%);
+    max-width: min(760px, 82vw); text-align: center; white-space: pre-wrap;
+    color: #1d2b6e; opacity: 0; pointer-events: none; z-index: 15;
+    text-shadow: 0 0 6px #f4f1e6, 0 0 12px #f4f1e6, 0 1px 2px #f4f1e6; }
+  #speech .who { display: block; margin-bottom: 8px; font-size: 13px;
+    letter-spacing: 5px; color: #a01c28; }
+  #speech .say { display: block; font-size: 23px; line-height: 1.6; letter-spacing: 2px; }
+  #speech.bump-anim { animation: speechFade 3.4s ease-out; }
+  @keyframes speechFade {
+    0% { opacity: 0; }
+    7% { opacity: 1; }
+    84% { opacity: 1; }
+    100% { opacity: 0; } }
+  #bump-text { position: fixed; left: 50%; top: 42%; transform: translate(-50%, -50%);
+    font-size: 48px; font-weight: 700; color: #1d2b6e; opacity: 0; pointer-events: none; }
+  #bump-text.bump-anim { animation: bumpFade .9s ease-out; }
+  #center-fade { position: fixed; left: 50%; top: 47%; transform: translate(-50%, -50%);
+    width: min(84vw, 48rem); text-align: center; white-space: pre-line; pointer-events: none;
+    font-size: clamp(21px, 3vw, 38px); font-weight: 700; color: #1d2b6e;
+    text-shadow: 0 1px 5px #f4f1e6, 0 0 12px #f4f1e6; opacity: 0; }
+  #center-fade.bump-anim { animation: speechFade 3.4s ease-out; }
+  @keyframes bumpFade { 0% { opacity: 0; transform: translate(-50%,-50%) scale(.7); }
+    20% { opacity: 1; } 80% { opacity: 1; } 100% { opacity: 0; transform: translate(-50%,-50%) scale(1.05); } }
+  #dialogue { display: none; position: fixed; left: 50%; bottom: 46px; transform: translateX(-50%);
+    width: min(680px, 88vw); border: 2px solid #1d2b6e; border-radius: 5px;
+    background: rgba(255,255,255,.97); padding: 15px 20px 14px; color: #1d2b6e; z-index: 20;
+    box-shadow: 0 6px 0 rgba(29,43,110,.10); }
+  #dialogue.open { display: block; }
+  #dialogue .who { font-size: 12px; letter-spacing: 3px; color: #a01c28; }
+  #dialogue .say { margin-top: 6px; font-size: 16px; line-height: 1.6; white-space: pre-wrap; }
+  #dialogue-options { margin-top: 12px; display: flex; flex-direction: column; gap: 7px; }
+  #dialogue-options button { font: inherit; font-size: 14px; text-align: left; padding: 9px 12px;
+    border: 1.5px solid #1d2b6e; border-radius: 3px; background: #fff; color: #1d2b6e; cursor: pointer; }
+  #dialogue-options button:hover:not(:disabled) { background: #eef1ff; }
+  #dialogue-options button:disabled { opacity: .35; border-style: dashed; cursor: default; }
+  #dialogue-options button b { color: #a01c28; margin-right: 9px; }
+  #dialogue-options button i { font-style: normal; font-size: 11px; opacity: .5; margin-left: 8px; }
+  #dialogue-hint { margin-top: 10px; font-size: 11px; letter-spacing: 1px; opacity: .45; }
+  #dialogue button, #ending button { cursor: pointer; margin: 8px 8px 0 0; padding: 6px 16px; }
+  /* 拾取道具的提示卡。用户要求"每拿个道具跳一个和对话一样的提示" ——
+     所以它照抄 #dialogue 的外观（同样的蓝边、白底、底部居中的位置），
+     但只是通知，不带选项，2.6 秒后自己淡出，不打断操作。 */
+  #pickup-toast { display: none; position: fixed; left: 50%; bottom: 46px; transform: translateX(-50%);
+    width: min(680px, 88vw); border: 2px solid #1d2b6e; border-radius: 5px;
+    background: rgba(255,255,255,.97); padding: 13px 20px 12px; color: #1d2b6e; z-index: 19;
+    box-shadow: 0 6px 0 rgba(29,43,110,.10); }
+  #pickup-toast.open { display: block; animation: pickupFade 2.6s ease-out forwards; }
+  #pickup-toast .who { font-size: 12px; letter-spacing: 3px; color: #a01c28; }
+  #pickup-toast .say { margin-top: 6px; font-size: 16px; line-height: 1.6; white-space: pre-wrap; }
+  @keyframes pickupFade {
+    0% { opacity: 0; transform: translateX(-50%) translateY(6px); }
+    8% { opacity: 1; transform: translateX(-50%) translateY(0); }
+    85% { opacity: 1; }
+    100% { opacity: 0; } }
+  #ending { display: none; position: fixed; inset: 0; background: rgba(244,241,230,.96);
+    z-index: 30; align-items: center; justify-content: center; text-align: center; color: #1d2b6e; }
+  #ending.open { display: flex; }
+  #ending > div { width: min(90vw, 36rem); max-height: 90vh; overflow: auto; }
+  #ending-text { white-space: pre-wrap; overflow-wrap: anywhere;
+    font-size: clamp(18px, 4vw, 24px); line-height: 1.6; }
+  #ending-options { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 18px; }
+  #ending-options button { font: inherit; font-size: 15px; min-width: 11rem; padding: 10px 18px;
+    border: 1.5px solid #1d2b6e; border-radius: 3px; background: #fff; color: #1d2b6e; cursor: pointer; }
+  #ending-options button:hover { background: #eef1ff; }
+  #ending-options button.primary { background: #1d2b6e; color: #fff; }
+  #ending-options button.primary:hover { background: #2a3c8f; }
+  #ending-options button i { display: block; font-style: normal; font-size: 11px; opacity: .6; margin-top: 3px; }
+  #ending-options button.primary i { opacity: .8; }
+  #start { position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 14px; padding: 16px;
+    background: rgba(244,241,230,.96); cursor: pointer; }
+  #start h1 { font-size: clamp(30px, 7vw, 44px); letter-spacing: .12em; color: #1d2b6e; font-weight: 700; }
+  #start p { font-size: 14px; color: #1d2b6e; line-height: 1.8; text-align: center; }
+  #start.hide { display: none; }
+  #victory { display: none; position: fixed; inset: 0; z-index: 30; }
+  #victory.open { display: block; }
+  #victory-tear, #victory-veil, #victory-card { position: absolute; inset: 0; }
+  #victory-tear { display: none; width: 100%; height: 100%; background: #f4f1e6; }
+  #victory-tear.open { display: block; }
+  #victory-veil { background: #f4f1e6; opacity: 1; }
+  #victory-thought { opacity: 0; pointer-events: none; }
+  #victory-card { display: none; place-content: center; justify-items: center; gap: 14px;
+    padding: 18px; text-align: center; background: rgba(244,241,230,.96); color: #1d2b6e; }
+  #victory-card.open { display: grid; animation: victory-in 1s ease-in-out both; }
+  @keyframes victory-in { from { opacity: 0; } to { opacity: 1; } }
+  #victory-card h1 { font-size: clamp(30px, 7vw, 44px); letter-spacing: .12em; }
+  #victory-line { min-height: 1.6em; font-size: clamp(16px, 3.5vw, 22px); line-height: 1.6; }
+  #victory-card:not(.complete) #victory-line::after { content: ''; display: inline-block;
+    width: 1px; height: .95em; vertical-align: -.08em; margin-left: 4px; background: currentColor;
+    animation: victory-caret .8s step-end infinite; }
+  @keyframes victory-caret { 50% { opacity: 0; } }
+  #victory-restart { visibility: hidden; color: inherit; font-size: 14px; text-underline-offset: 4px; }
+  #victory-card.complete #victory-restart { visibility: visible; }
+  body:has(#victory.open) :is(#coordinates, #top-hud, #crosshair, #inventory, #held-item, #interaction,
+    #speech, #center-fade, #bump-text, #search, #pickup-toast, #dialogue, #map-overlay) { visibility: hidden; }
+  #wake-overlay { display: none; }
+  #wake-overlay.open { display: block; position: fixed; inset: 0; z-index: 26; pointer-events: none; }
+  #wake-overlay::before, #wake-overlay::after { content: ''; position: absolute;
+    inset: 0 0 auto; height: 53%; transform: scaleY(var(--eyelids, 1)); transform-origin: top;
+    background: linear-gradient(#140f10 92%, transparent); }
+  #wake-overlay::after { inset: auto 0 0; transform-origin: bottom;
+    background: linear-gradient(0deg, #140f10 92%, transparent); }
+  #wake-line { z-index: 1; }
+  #wake-line, #victory-thought { position: absolute; inset: auto 16px 12%; text-align: center;
+    color: #fff; font-size: clamp(16px, 2.4vw, 22px); text-shadow: 0 1px 4px #000, 0 2px 10px #000; }
+  body:has(#wake-overlay.open) :is(#coordinates, #top-hud, #crosshair, #inventory, #held-item, #interaction) { visibility: hidden; }
+  #spectator-hud { display: none; position: fixed; top: 16px; left: 16px;
+    max-width: calc(100% - 32px); padding: 10px 14px; border-radius: 5px;
+    background: rgba(244,241,230,.94); color: #1d2b6e; font-size: 13px; line-height: 1.7; pointer-events: none; }
+  #spectator-hud h1 { font-size: 16px; }
+  #spectator-hud.open { display: block; }
+  body:has(#spectator-hud.open) :is(#top-hud, #crosshair, #inventory, #held-item, #interaction) { display: none; }
+  #err { position: absolute; left: 12px; bottom: 40px; max-width: 70%;
+    font-family: Consolas, monospace; font-size: 12px; color: #a01c28; white-space: pre-wrap; }
+  #map-overlay { position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+    flex-direction: column; gap: 12px; background: rgba(244,241,230,.96); z-index: 25; padding: 16px; }
+  #map-overlay.open { display: flex; }
+  #map-box { position: relative; width: min(92vw, 720px); }
+  #map-box svg { width: 100%; height: auto; display: block; background: #eef0e2;
+    border: 2px solid #1d2b6e; border-radius: 6px; }
+  #map-hint { font-size: 13px; color: #1d2b6e; }
+  .zone rect { fill: rgba(255,255,255,.55); stroke: #8790ae; stroke-width: .5; }
+  .zone text { font-size: 3.4px; fill: #1d2b6e; text-anchor: middle; font-weight: 600; }
+  .exit text { font-size: 2.9px; fill: #a01c28; text-anchor: middle; font-weight: 700; }
+  .exit circle { fill: #a01c28; }
+  #map-intel-markers { pointer-events: none; }
+  .intel-marker circle { stroke: #f4f1e6; stroke-width: .65; fill-opacity: .9; }
+  .intel-marker text { font-size: 3.2px; fill: #1d2b6e; text-anchor: middle; font-weight: 700;
+    paint-order: stroke; stroke: #f4f1e6; stroke-width: .85px; stroke-linejoin: round; }

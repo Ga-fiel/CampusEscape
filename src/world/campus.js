@@ -16,8 +16,8 @@
 //         │  无栏杆段（搬椅子翻墙）└────────┴────────────────┘           └──────┘      │
 //   z=74  └──────────────────────────────────────────────────────────────────────────┘ 南墙（大门 x-12~2）
 //        x=-72                                                                      x=116
-import * as THREE from '../vendor/three/three.module.js';
-import { INK, makeInkMaterial } from './render.js';
+import * as THREE from '../../vendor/three/three.module.js';
+import { INK, makeInkMaterial } from '../presentation/render.js';
 import { createBuilder } from './builder.js';
 
 const GY = -0.02;          // 草地顶面（school.js 那块 320×320 的大地）
@@ -67,7 +67,7 @@ const LINK1 = { x1: 21.5, x2: 26, z1: 3.4, z2: 13, y: 0.9 };    // 1F 架空连�
 
 export function buildCampus(scene, world, random = Math.random) {
   const B = createBuilder(scene, world);
-  const { box, slab, wallX, wallZ, winFrame, stairs, rail, arcLine, cyl, cone, collider, finish } = B;
+  const { box, slab, tiledFloor, wallX, wallZ, winFrame, stairs, rail, arcLine, cyl, cone, collider, finish } = B;
 
   const pickups = [];
   const interactables = [];
@@ -151,24 +151,6 @@ export function buildCampus(scene, world, random = Math.random) {
     barsRun(a1, a2, c, along);
     if (along === 'x') collider(mid, capTop, c, len, BAR_H + SPEAR_H, 0.14, { noShoot: true });
     else collider(c, capTop, mid, 0.14, BAR_H + SPEAR_H, len, { noShoot: true });
-  }
-
-  // 室内地面：墨线风格不铺实色（实色会把整个房间压成一块死蓝），
-  // 只在白纸上画地砖格线，读起来更像"纸上的地面"
-  // 线要很细：房间十几米进深，5cm 宽的线透视后会变成几条粗黑大斜线，把地面读成斜条纹
-  function tiledFloor(x1, z1, x2, z2, y, o = {}) {
-    const step = o.step ?? 2.0;
-    const ink = o.ink ?? INK.BLACK;
-    const LW = 0.012;
-    // 地板本身：不加 fill，只是一层薄板挡住下面的草地，呈现为白纸色
-    slab(x1, z1, x2, z2, y, 0.06, { ink, noCollide: true });
-    // 砖缝：横竖各一串细线（压在板面上 1cm）
-    for (let x = x1 + step; x < x2 - 0.05; x += step) {
-      box(x, y + 0.01, (z1 + z2) / 2, LW, 0.008, z2 - z1, { noCollide: true, ink });
-    }
-    for (let z = z1 + step; z < z2 - 0.05; z += step) {
-      box((x1 + x2) / 2, y + 0.01, z, x2 - x1, 0.008, LW, { noCollide: true, ink });
-    }
   }
 
   // ---- 北墙：留狗洞 ----

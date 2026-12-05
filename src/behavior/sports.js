@@ -1,6 +1,6 @@
-import * as THREE from '../vendor/three/three.module.js';
-import { makeBody } from './physics.js';
-import { INK, makeInkMaterial } from './render.js';
+import * as THREE from '../../vendor/three/three.module.js';
+import { makeBody } from '../core/physics.js';
+import { INK, makeInkMaterial } from '../presentation/render.js';
 
 const GRAVITY = 9.81;
 const STEP = 1 / 120;

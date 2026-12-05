@@ -1,8 +1,8 @@
-import * as THREE from '../vendor/three/three.module.js';
-import { buildTeacher, setTeacherPointing, setTeacherWalking } from './npc.js';
-import { createNpcNavigation } from './npc-navigation.js';
-import { makeBody } from './physics.js';
-import { INK } from './render.js';
+import * as THREE from '../../vendor/three/three.module.js';
+import { buildTeacher, setTeacherPointing, setTeacherWalking } from '../actors/npc.js';
+import { createNpcNavigation } from '../actors/npc-navigation.js';
+import { makeBody } from '../core/physics.js';
+import { INK } from '../presentation/render.js';
 import { createSearchRhythm, advance as advanceSearch, inDanger } from './search-rhythm.js';
 
 const PATROL_SPEED = 1.35;

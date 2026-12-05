@@ -1,4 +1,4 @@
-import { setTeacherWalking } from './npc.js';
+import { setTeacherWalking } from '../actors/npc.js';
 
 const FRIEND_SPOT = { x: 60.8, z: 51.7, yaw: -Math.PI / 4 };
 const GROUPS = [

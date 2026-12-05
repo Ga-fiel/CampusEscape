@@ -1,6 +1,6 @@
 // Ink renderer: scene is drawn into a data buffer (shade, inkId, normal.xy) + depth, then a
 // full-screen "pen on lined paper" pass draws outlines, hatching, paper grain and ruled lines.
-import * as THREE from '../vendor/three/three.module.js';
+import * as THREE from '../../vendor/three/three.module.js';
 
 export const INK = { BLUE: 0, RED: 1, BLACK: 2, ORANGE: 3, GREEN: 4, PINK: 5 };
 export const INK_COLORS = [
@@ -263,16 +263,20 @@ export class InkRenderer {
     this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
     const u = this.post.uniforms; u.uRes.value.set(rw, rh); u.uAspect.value = w / h; u.uLineSpacing.value = rh / 13.5;
   }
-  render(time, fx = {}) {
+  render(time, fx = {}, camera = this.camera, scene = this.scene) {
+    if (camera.aspect !== this.camera.aspect) {
+      camera.aspect = this.camera.aspect;
+      camera.updateProjectionMatrix();
+    }
     shared.uTime.value = time;
-    this.camera.updateMatrixWorld(); this.camera.matrixWorldInverse.copy(this.camera.matrixWorld).invert();
-    shared.uLightDir.value.copy(LIGHT_WORLD).transformDirection(this.camera.matrixWorldInverse);
+    camera.updateMatrixWorld(); camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
+    shared.uLightDir.value.copy(LIGHT_WORLD).transformDirection(camera.matrixWorldInverse);
     const r = this.renderer;
     r.setRenderTarget(this.rt); r.setClearColor(this._clear, 0); r.clear(true, true, false);
-    r.render(this.scene, this.camera);
+    r.render(scene, camera);
     r.setRenderTarget(null);
-    const u = this.post.uniforms; u.uTime.value = time; u.uNear.value = this.camera.near; u.uFar.value = this.camera.far;
-    u.uInvProj.value.copy(this.camera.projectionMatrixInverse); u.uInvView.value.copy(this.camera.matrixWorld);
+    const u = this.post.uniforms; u.uTime.value = time; u.uNear.value = camera.near; u.uFar.value = camera.far;
+    u.uInvProj.value.copy(camera.projectionMatrixInverse); u.uInvView.value.copy(camera.matrixWorld);
     u.uHurt.value = fx.hurt || 0; u.uFlash.value = fx.flash || 0; u.uSlow.value = fx.slow || 0; u.uLowHp.value = fx.lowHp || 0;
     r.render(this.postScene, this.postCam);
   }

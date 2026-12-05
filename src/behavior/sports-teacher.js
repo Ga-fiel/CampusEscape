@@ -1,6 +1,6 @@
-import * as THREE from '../vendor/three/three.module.js';
-import { setTeacherLookAt, setTeacherWalking } from './npc.js';
-import { createNpcNavigation } from './npc-navigation.js';
+import * as THREE from '../../vendor/three/three.module.js';
+import { setTeacherLookAt, setTeacherWalking } from '../actors/npc.js';
+import { createNpcNavigation } from '../actors/npc-navigation.js';
 
 // 体育老师：固定站在操场西侧入口，玩家一进操场就被叫住。
 //

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createHeadlessGame } from '../src/headless.js';
+import { createHeadlessGame } from '../src/app/headless.js';
 
 // 第二关「走廊躲避教导主任」端到端测试。
 // 覆盖：逃出后门 → 踩存档圈激活主任 → 主任追捕 → 拦截三阶段盘问 → 纸团转移 →
@@ -84,35 +84,20 @@ test('the rear door activates patrol before the player reaches the checkpoint', 
   assert.ok(state.director.director.x > 0);
 });
 
-test('saying 我想去上厕所 puts the director into supervision (no stage2/stage3)', () => {
+test('the toilet excuse starts supervision and advances the next questioning to stage two', () => {
   const game = createHeadlessGame(OPTIONS);
-  let state = reachActiveHallway(game);
-  // 主任从东向西巡逻接近玩家。玩家站定，主任靠近触发 stage1 盘问。
-  let sawStage1 = false;
-  let sawSupervising = false;
-  for (let i = 0; i < 4000 && !sawSupervising; i++) {
-    state = game.step(FRAME, {});
-    if (state.dialogue) {
-      const text = state.dialogue.text;
-      if (/你在这干嘛/.test(text) && !sawStage1) {
-        sawStage1 = true;
-        assert.equal(state.director.interrogationStage, 1);
-        state = choose(game, state, '我想去上厕所');
-      }
-    }
-    // 选择后主任进入监督：mode 停在 watching，不再追问 stage2。
-    if (sawStage1 && !state.dialogue && state.director.toiletSupervising) {
-      sawSupervising = true;
-    }
-  }
-  assert.ok(sawStage1, '应触发 stage1 盘问');
-  assert.ok(sawSupervising, '选「我想去上厕所」后主任应进入厕所监督');
+  const state = reachSupervision(game);
+  assert.equal(state.dialogue, null);
   assert.equal(state.director.toiletSupervising, true);
+  assert.equal(state.director.interrogationStage, 2);
+  assert.equal(game.document.getElementById('center-fade').textContent, '主任：赶紧去，别耽误上课');
 });
 
 function reachSupervision(game) {
   let state = reachActiveHallway(game);
   for (let i = 0; i < 1000 && !state.dialogue; i++) state = game.step(FRAME);
+  assert.equal(state.dialogue?.text, '你在这干嘛');
+  assert.deepEqual(state.dialogue.options, ['我想去上厕所', '嘻嘻']);
   return choose(game, state, '我想去上厕所');
 }
 
@@ -135,10 +120,52 @@ test('supervision survives a detour and only escalates past x = 21.40', () => {
   const { x, y, z } = state.director.director;
   game.teleport(x + 0.5, y, z, 0);
   state = game.step(0.1);
-  assert.equal(state.dialogue?.text, '你不是去厕所吗你？');
-  state = choose(game, state, '嘻嘻');
+  assert.equal(state.dialogue?.text, '你在这干嘛，不是上厕所吗？');
+  assert.deepEqual(state.dialogue.options, ['没拿纸', '嘻嘻']);
+  choose(game, state, '嘻嘻');
   assert.equal(game.step(FRAME).ended, '嘻嘻');
 });
+
+for (const escape of ['溜了', '跑！', '嘻嘻']) {
+  test(`stage three opens after five seconds and resolves ${escape}`, () => {
+    const game = createHeadlessGame(OPTIONS);
+    reachSupervision(game);
+    game.teleport(21.5, 8, 2.18, 0);
+    let state = game.step(0.1);
+    const { x, y, z } = state.director.director;
+    game.teleport(x + 0.5, y, z, 0);
+    state = game.step(0.1);
+    assert.equal(state.dialogue?.text, '你在这干嘛，不是上厕所吗？');
+    state = choose(game, state, '没拿纸');
+    assert.equal(state.dialogue, null);
+    assert.equal(state.director.toiletSupervisionPursuit, false);
+    assert.equal(state.director.interrogationStage, 3);
+    assert.equal(state.director.cooldown, 5);
+    assert.equal(game.document.getElementById('center-fade').textContent, '主任：赶紧去拿！');
+
+    for (let frame = 0; frame < 99; frame++) {
+      const { x, y, z, rotationY } = state.director.director;
+      game.teleport(x - Math.sin(rotationY), y, z - Math.cos(rotationY), 0);
+      state = game.step(FRAME);
+      assert.equal(state.dialogue, null);
+    }
+    for (let frame = 0; frame < 120 && !state.dialogue; frame++) {
+      const { x, y, z, rotationY } = state.director.director;
+      game.teleport(x - Math.sin(rotationY) * 0.6, y, z - Math.cos(rotationY) * 0.6, 0);
+      state = game.step(FRAME);
+    }
+    assert.equal(state.dialogue?.text, '你到底在干什么鬼鬼祟祟的');
+    assert.deepEqual(state.dialogue.options, ['溜了', '跑！', '嘻嘻']);
+    state = choose(game, state, escape);
+    if (escape === '嘻嘻') {
+      assert.equal(game.step(FRAME).ended, '嘻嘻');
+    } else {
+      assert.equal(state.director.mode, 'chasing');
+      assert.equal(game.step(FRAME).ended, null);
+      assert.equal(game.step(0.6).ended, '鬼鬼祟祟');
+    }
+  });
+}
 
 test('entering the toilet ends supervision before a later stair visit', () => {
   const game = createHeadlessGame(OPTIONS);

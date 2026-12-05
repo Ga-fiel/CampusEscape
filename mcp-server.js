@@ -1,5 +1,5 @@
 import { createInterface } from 'node:readline';
-import { createHeadlessGame } from './src/headless.js';
+import { createHeadlessGame } from './src/app/headless.js';
 
 // Reserve stdout exclusively for JSON-RPC messages.
 console.log = console.info = console.debug = (...args) => console.error(...args);

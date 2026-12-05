@@ -1,5 +1,5 @@
-import * as THREE from '../vendor/three/three.module.js';
-import { createNpcNavigation } from './npc-navigation.js';
+import * as THREE from '../../vendor/three/three.module.js';
+import { createNpcNavigation } from '../actors/npc-navigation.js';
 
 const NAME = '被硬控的兄弟';
 const DESTINATION = new THREE.Vector3(20.87, 8.05, -12.46);
