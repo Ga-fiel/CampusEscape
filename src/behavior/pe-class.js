@@ -1,12 +1,9 @@
-import { setTeacherWalking } from '../actors/npc.js';
-
 const FRIEND_SPOT = { x: 60.8, z: 51.7, yaw: -Math.PI / 4 };
 const GROUPS = [
   [61.0, 7.5, 2], [73.0, 11.5, 3], [93.5, 6.0, 3],
   [102.0, 15.5, 3], [58.5, 23.5, 3], [81.0, 19.0, 4],
   [101.5, 35.5, 4], [68.0, 40.0, 3], [88.5, 47.5, 4],
 ];
-const PATROL = [[103.5, 6.0], [103.5, 11.0], [97.5, 6.0]];
 const COLA = 'cola';
 const BLANK_SLIP = 'leave-slip-blank';
 const SIGNED_SLIP = 'leave-slip';
@@ -41,7 +38,7 @@ export function createPeClass({
   onFade = notify,
   onHelpRearWall = () => {},
 }) {
-  const { teacher, students, origin, friendIndex } = peClass;
+  const { students, friendIndex } = peClass;
   const friend = students[friendIndex];
   const groupSpots = studentSpots();
   let groupIndex = 0;
@@ -57,7 +54,7 @@ export function createPeClass({
   let dogHole;
   let openCard;
   let elapsed;
-  let patrolIndex;
+  let routeChoice;
 
   const hasSignedSlip = () => signed || inventory.has(SIGNED_SLIP);
   const canSign = () => inventory.has(BLANK_SLIP) && !hasSignedSlip();
@@ -79,11 +76,15 @@ export function createPeClass({
       signed = inventory.add(SIGNED_SLIP, '请假条');
       if (!signed) inventory.add(BLANK_SLIP, '请假条（未签名）');
     }
-    if (signed) onFade(SIGN_FADE);
+    if (signed) {
+      routeChoice = 'signed';
+      onFade(SIGN_FADE);
+    }
   }
 
   function acceptRoute({ showHole = false, help = true } = {}) {
     stage = 'return';
+    routeChoice = help ? 'wall' : 'hole';
     const changed = !rearWall || (showHole && !dogHole);
     rearWall = true;
     dogHole ||= showHole;
@@ -135,7 +136,10 @@ export function createPeClass({
         text: '正门没条子不好走。食堂西边的后墙有道铁门，旁边岗亭坐着个老师。你得先想办法引开他。',
         options: [
           option('行，那具体怎么办？', advance('wall-details')),
-          option('算了，我还是去办公室试一下拿条子吧。', finish('return')),
+          option('算了，我还是去办公室试一下拿条子吧。', () => {
+            stage = 'return';
+            routeChoice = 'office';
+          }),
         ],
       };
       case 'wall-details': return {
@@ -200,7 +204,7 @@ export function createPeClass({
     id: 'pe-class-friend',
     type: 'friend',
     label: '与张三交谈',
-    mesh: friend || teacher,
+    mesh: friend,
     isNearby({ body: { pos } }) {
       return !!friend?.visible && Math.abs(pos.y - friend.position.y) < 2 &&
         Math.hypot(pos.x - friend.position.x, pos.z - friend.position.z) < 1.8;
@@ -213,22 +217,18 @@ export function createPeClass({
   function placeClass() {
     openCard = null;
     elapsed = 0;
-    patrolIndex = 1;
     students.forEach((model, index) => {
       const { x, z, yaw } = layout[index];
       model.visible = true;
       model.position.set(x, 0.09, z);
       model.rotation.y = yaw;
     });
-    const [x, z] = PATROL[0];
-    teacher.position.set(x, origin.y + 0.08, z);
-    teacher.rotation.y = Math.PI;
-    setTeacherWalking(teacher, false, 1, 0);
   }
 
   function reset() {
     stage = 'intro';
     met = seen = signed = rearWall = dogHole = false;
+    routeChoice = null;
     placeClass();
   }
 
@@ -245,23 +245,10 @@ export function createPeClass({
         onSeeFriend();
       }
     }
-    const [x, z] = PATROL[patrolIndex];
-    const dx = x - teacher.position.x;
-    const dz = z - teacher.position.z;
-    const distance = Math.hypot(dx, dz);
-    if (distance <= 0.03) {
-      patrolIndex = (patrolIndex + 1) % PATROL.length;
-      return;
-    }
-    const step = Math.min(distance, 1.35 * dt);
-    teacher.position.x += dx / distance * step;
-    teacher.position.z += dz / distance * step;
-    teacher.rotation.y = Math.atan2(-dx, -dz);
-    setTeacherWalking(teacher, true, 1.35, dt);
   }
 
   function serialize() {
-    return { stage, met, seen, signed, rearWall, dogHole };
+    return { stage, met, seen, signed, rearWall, dogHole, routeChoice };
   }
 
   function restore(saved) {
@@ -271,6 +258,7 @@ export function createPeClass({
     seen = met || saved?.seen === true;
     dogHole = saved?.dogHole === true;
     rearWall = dogHole || saved?.rearWall === true;
+    routeChoice = saved?.routeChoice ?? (signed ? 'signed' : rearWall ? 'wall' : null);
     placeClass();
   }
 

@@ -6,7 +6,7 @@ import { buildCampus } from '../world/campus.js';
 import { buildDutyArea } from '../world/duty-area.js';
 import { createDuty } from '../behavior/duty.js';
 import { Player } from '../core/player.js';
-import { buildTeacher, buildOfficeTeacher, buildDirector, buildGateGuard, buildSportsTeacher, buildCanteenLady, buildPeClass } from '../actors/npc.js';
+import { buildTeacher, buildOfficeTeacher, buildDirector, buildGateGuard, buildCanteenLady, buildPeClass } from '../actors/npc.js';
 import { createInventory } from '../core/inventory.js';
 import { createClassroomBehavior } from '../behavior/classroom-behavior.js';
 import { createClassroomOpening } from '../behavior/classroom-opening.js';
@@ -16,7 +16,6 @@ import { createDirectorBehavior } from '../behavior/director-behavior.js';
 import { createOfficeBehavior } from '../behavior/office-behavior.js';
 import { beginNavigationFrame } from '../actors/npc-navigation.js';
 import { createSports } from '../behavior/sports.js';
-import { createSportsTeacher } from '../behavior/sports-teacher.js';
 import { createPeClass } from '../behavior/pe-class.js';
 import { createBackwallRoute } from '../behavior/backwall-route.js';
 import { createSound } from '../presentation/sound.js';
@@ -74,14 +73,7 @@ export function createGame({ document, window, location, performance, requestAni
   namedPeople.push({ id: 'director', type: 'person', label: '教导主任', mesh: director });
   const guard = buildGateGuard(R.scene, { position: new THREE.Vector3(2.71, 0.06, 70.48), rotationY: 0 });
   namedPeople.push({ id: 'gate-guard', type: 'person', label: '门卫大爷', mesh: guard });
-  // 体育老师：固定站在操场西侧入口，位置由 sports-teacher.js 自己摆。
-  const sportsTeacher = buildSportsTeacher(R.scene, { position: new THREE.Vector3(60.0, 0.06, 29.0), rotationY: Math.PI / 2 });
-  namedPeople.push({ id: 'sports-teacher', type: 'person', label: '体育老师', mesh: sportsTeacher });
   const canteenLady = buildCanteenLady(R.scene, { position: new THREE.Vector3(-48.16, 0, 7.24), rotationY: Math.PI });
-  // 操场东北角那一堂正在上的体育课：老师面向 -x 站在 (107.59, -8.95)，
-  // 前方 5 米排三排 × 每排十个、面向 +x 的站立学生。
-  // 返回值必须留着 —— 混进队伍那套玩法要知道每个学生的格子坐标（slots）
-  // 和那位五彩刺头的朋友（friendIndex），见 src/behavior/pe-class.js。
   const peClass = buildPeClass(R.scene, { origin: new THREE.Vector3(107.59, -0.02, -8.95) });
   const inventory = createInventory({
     scene: R.scene, document, level, campus,
@@ -136,7 +128,7 @@ export function createGame({ document, window, location, performance, requestAni
   };
   const keys = {
     KeyW: 'forward', KeyS: 'back', KeyA: 'left', KeyD: 'right',
-    ShiftLeft: 'run', ShiftRight: 'run', KeyC: 'crouch',
+    ShiftLeft: 'run', ShiftRight: 'run',
   };
   let started = false;
   let pausedAt = null;
@@ -166,11 +158,6 @@ export function createGame({ document, window, location, performance, requestAni
   const suspicionNotice = document.getElementById('suspicion-notice');
   const noteReminder = document.getElementById('note-reminder');
   const objectiveEl = document.getElementById('objective');
-  let bumpCooldown = 0;
-  // 玩家自己那张课桌的位置（桌子在椅子右边 0.78，椅 x = SEAT.x）。
-  // 撞桌判定要把它排除掉 —— 见 update 里那段注释。
-  const ownDeskX = level.seat.x + 0.78;
-  const ownDeskZ = level.seat.z;
   let elapsedPlay = 0;
   const classDuration = 18 * 60 * 1000;
   const countdownEl = document.getElementById('class-countdown');
@@ -306,7 +293,8 @@ export function createGame({ document, window, location, performance, requestAni
     showPickup(`放下 ${label}`, `${label}扔在 (${x.toFixed(1)}, ${z.toFixed(1)}) 附近的地上。`);
   }
 
-  function clearInput() {    for (const key of Object.values(keys)) input[key] = false;
+  function clearInput() {
+    for (const key of Object.values(keys)) input[key] = false;
     input.jump = input.interact = input.holdInteract = false;
     input.mouseDX = input.mouseDY = 0;
   }
@@ -352,6 +340,7 @@ export function createGame({ document, window, location, performance, requestAni
     dialogue = null;
     dialogueEl.classList.remove('open');
     option.onSelect?.();
+    if (!ended) updateObjective();
     return true;
   }
   // 返回 true 表示确实弹出来了，false 表示"已经有一个对话框在显示，这次没弹"。
@@ -483,6 +472,14 @@ export function createGame({ document, window, location, performance, requestAni
     }
     options.push({ text: '从头开始', primary: !checkpoint, onSelect: restartPlay });
     const tail = checkpoint ? `存档点：${checkpointName()}` : '还没有存档。';
+    const { failCause } = opening.getState();
+    if (failCause === 'front-door' || failCause === 'rear-door') {
+      document.getElementById('top-hud').classList.add('show-ending-objective');
+    }
+    if (failCause === 'front-door') objectiveEl.textContent = reason;
+    if (failCause === 'rear-door') {
+      objectiveEl.textContent = '后门发出的动静太大了，不然想办法在桌子上找个纸条传给朋友让他帮我打开吧';
+    }
     showEnding(`${reason}\n\n${tail}`, options);
   }
   // 被抓统一排队，由主循环打开结束面板。
@@ -535,14 +532,6 @@ export function createGame({ document, window, location, performance, requestAni
     },
   });
   interactables.push(...backwallRoute.interactables);
-  const sportsTeacherBehavior = createSportsTeacher({
-    world, teacher: sportsTeacher, player, sports, showDialogue, onCue: notify,
-    onHeat: (amount) => addHeatAmount(amount),
-    // 全校搜捕期间他会离岗追人，抓到即死。
-    onCaught: caught,
-    isHidden: () => hidden,
-    inventory,
-  });
   const map = createMap({ document, getPlayer: () => ({ x: player.body.pos.x, y: player.body.pos.y, z: player.body.pos.z, yaw: player.yaw }) });
   const stallDoors = level.interactables.filter(item => item.id?.startsWith('toilet-stall-'));
   const office = createOfficeBehavior({
@@ -671,6 +660,10 @@ export function createGame({ document, window, location, performance, requestAni
     if (!started || dialogue || ended || wakeSequence.active) return;
     if (e.code === 'KeyM' && !e.repeat) { map.toggle(); if (!map.isOpen()) lockPointer(); e.preventDefault(); }
     if (keys[e.code]) { input[keys[e.code]] = true; e.preventDefault(); }
+    if (e.code === 'KeyC') {
+      if (!e.repeat) input.crouch = !input.crouch;
+      e.preventDefault();
+    }
     if (e.code === 'Space' && !e.repeat) {
       if (office.deskSearching) office.stopDeskSearch();
       else input.jump = true;
@@ -721,7 +714,6 @@ export function createGame({ document, window, location, performance, requestAni
   });
 
   let hallwayPhase = legacyDebug ? 'complete' : 'waiting';
-  let touchingDesk = false;
   const rearThreshold = new THREE.Vector3(level.opening.rearDoor.x, level.opening.rearDoor.floorY, 1.27);
   const checkpointMarker = new THREE.Mesh(
     new THREE.TorusGeometry(0.49, 0.045, 8, 28),
@@ -809,6 +801,17 @@ export function createGame({ document, window, location, performance, requestAni
   const opening = createClassroomOpening({
     scene: R.scene, world, level, player, teacher: classroomTeacher, inventory, notify, speak,
     showDialogue, showPickup, onFade: fadeText, random: createWorldRandom(seed ^ 0x7363686f),
+    onTurnWarning(text) {
+      fadeText(text);
+      document.getElementById('center-fade').classList.add('turn-warning');
+    },
+    onClearTurnWarning(text) {
+      const fade = document.getElementById('center-fade');
+      fade.classList.remove('turn-warning');
+      if (fade.textContent !== text) return;
+      fade.classList.remove('bump-anim');
+      fade.textContent = '';
+    },
     onDoorSound: () => sound.cue('gate'),
     onFriendDoor: () => directorBehavior.activateHallway(),
     onFail: caught,
@@ -941,7 +944,10 @@ export function createGame({ document, window, location, performance, requestAni
     last = performance.now();
     clearInput();
     start.classList.add('hide');
-    if (playWake) wakeSequence.start();
+    if (playWake) {
+      updateObjective();
+      wakeSequence.start();
+    }
     if (resumeCheckpoint?.backwallRecoveryHintPending && !backwallRecoveryHintSeen) {
       backwallRecoveryHintSeen = true;
       fadeText('找个办法吸引他的注意力吧先');
@@ -1133,29 +1139,44 @@ export function createGame({ document, window, location, performance, requestAni
     }
   }
 
+  function objectiveText() {
+    if (inOpening()) {
+      const { rearAuthorized } = opening.getState();
+      return rearAuthorized ? '趁老师没注意，从教室后门溜出去' : '在课桌上找草稿纸，写张纸条传给朋友，请他打开后门';
+    }
+    const { stage, routeChoice } = peClassBehavior.getState();
+    const hasBlankSlip = inventory.has('leave-slip-blank');
+    const exit = stage === 'hole-answer' ? 'hole' : stage === 'wall-details' || stage === 'wall-answer' ? 'wall' : routeChoice;
+    if (exit === 'wall') return '去后门尝试在找个能踮脚的东西然后想办法绕过后门老师爬墙出去';
+    if (exit !== 'hole' && inventory.has('leave-slip')) return '可以从正门溜出去了';
+    if (exit === 'hole' || (!exit && (routeState.wireOpened || inventory.has('pliers')))) {
+      if (routeState.wireOpened) return '可以爬出去了';
+      if (inventory.has('pliers')) return '去狗洞尝试剪开铁丝网';
+      return '去器材室看看是否可以找一把钳子之类的';
+    }
+    if (routeChoice === 'office' && !hasBlankSlip && !office.sealed) return '回去办公室拿请假条';
+    if (stage === 'offer' || stage === 'cola') {
+      return inventory.has('cola') ? '回去给张三可乐' : '去小卖部弄瓶可乐吧';
+    }
+    if (hasBlankSlip || office.sealed) return '去找张三帮忙吧';
+    if (stage === 'routes') return '问问张三怎么离开校园';
+    if (friendIntel === 'front') return '蹲下偷偷进入厕所对面的办公室，尽量不要引起老师的注意力';
+    if (friendIntel === 'back' || zhangsanKnown) return '去找张三打听一点情况吧';
+
+    const { x, y, z } = player.body.pos;
+    const toilet = level.toiletBounds;
+    if (Math.abs(y - level.opening.rearDoor.floorY) < 1.35 &&
+        x > toilet.x1 && x < toilet.x2 && z > toilet.z1 && z < toilet.z2) {
+      return '等兄弟过来向他打探点事情';
+    }
+    const { toiletSupervising, toiletSupervisionPursuit } = directorBehavior.getState();
+    if (toiletSupervising || toiletSupervisionPursuit) return '教导主任在看着还是老实躲厕所一会吧';
+    if (questions > 0) return '避开教导主任，往厕所或东侧楼梯走';
+    return !legacyDebug && opening.getState().rearCrossed ? '成功出来了' : '短暂自由';
+  }
+
   function updateObjective() {
-    if (hallwayPhase === 'complete') {
-      const { toiletSupervising, toiletSupervisionPursuit } = directorBehavior.getState();
-      const title = zhangsanMet || toiletSupervising || toiletSupervisionPursuit ? '' : '短暂自由';
-      if (objectiveEl.textContent !== title) objectiveEl.textContent = title;
-      return;
-    }
-    const p = player.body.pos;
-    let text;
-    if (hallwayPhase === 'waiting' && !inOpening()) {
-      text = '目标：踩进后门外的橙色存档圈';
-    } else if (hallwayPhase === 'active') {
-      text = '目标：避开主任，穿过三楼走廊\n从前门附近向东去厕所、连廊或东侧楼梯。教室能躲开主任的追问。';
-    } else if (player.sitting || (p.y > 6 && p.z < 0 && p.x < 14)) {
-      text = '目标：离开教室\n留意老师的朝向。自己的课桌里还有东西可以拿。';
-    }
-    else if (p.y > 6) text = inventory.has('leave-slip') ? '目标：带着请假条下楼\n从东西两侧楼梯到一楼，再去南墙正门。' : inventory.has('leave-slip-blank') ? '目标：把请假条签了\n操场东北角有堂体育课，队伍里有个熟人 —— 买包辣条换他签个字。' : '目标：选一条逃学路线\n正门：东侧连廊办公室拿请假条\n后墙·狗洞：器材室翻箱倒柜找钳子（11 处容器随机）\n后墙·翻墙：食堂二楼搬椅子去西墙缺口\n按 M 看地图';
-    else if (inventory.has('leave-slip')) text = '目标：正门逃学\n去南墙大门，向门卫出示请假条。\n等他开门后，真正走出校园。';
-    else if (inventory.has('leave-slip-blank')) text = '目标：把请假条签了\n操场东北角那堂体育课，队伍里有个熟人。\n先去小卖部买包辣条，再按 F 混进队伍。';
-    else if (inventory.has('pliers') && !routeState.wireOpened) text = '目标：后墙·狗洞\n去北墙橙色标记的狗洞，按住 F 剪铁网。\n剪开后再按住 C 蹲着钻出去。';
-    else if (inventory.has('chair')) text = '目标：后墙·翻墙\n在食堂西侧缺口附近按 G 放下椅子。\n踩上椅子，按空格跳过后墙。';
-    else if (routeState.placed) text = '目标：后墙·翻墙\n踩上椅子，按空格跳过后墙。';
-    else text = '目标：选择出口\n正门需要办公室请假条。\n后墙·狗洞需要器材室翻出来的钳子（11 处容器随机藏）。\n后墙·翻墙可用椅子或倒下的垃圾桶垫脚。\n按 M 查看地图。';
+    const text = objectiveText();
     if (objectiveEl.textContent !== text) objectiveEl.textContent = text;
   }
 
@@ -1166,7 +1187,7 @@ export function createGame({ document, window, location, performance, requestAni
   //  之前是 heat = max(heat, notice * 0.8) —— 老师注意值一涨到 100，
   //  可疑度瞬间顶到 80，等于"一下就满了"，那条进度条毫无意义。
   //  现在改成攒事件：被警告 / 被拎回座位 / 被主任盘问 / 被后墙老师发现 /
-  //  翻器材室 / 撞课桌，每次加一小截；平时每秒回落一点，躲得好就慢慢洗白。
+  // 翻器材室等事件会增加可疑度，平时可疑度随时间下降。
   //  攒满 100 → 全校搜捕：三个 NPC 一起进警戒，持续一段时间后回落。
   // ================================================================
   const HEAT_MAX = 100;
@@ -1192,7 +1213,6 @@ export function createGame({ document, window, location, performance, requestAni
     // 由 backwall-route.js 通过 onHeat 回调按 spots[i].heat 精确记账。
     // 搜索黄区里没松手撞响东西的代价也在那边算（RACKET_HEAT = 3，每处最多两次），
     // 这里不再重复记一笔。
-    bumpDesk: 1.5,        // 撞课桌 peng！
   };
   let heat = 0;
   let raid = 0;
@@ -1237,8 +1257,6 @@ export function createGame({ document, window, location, performance, requestAni
     // 主任这一路要传搜捕时长：平时"你一进教室他就放弃"，搜捕期间他会追进去。
     directorBehavior.alarm(true, RAID_TIME);
     backwallRoute.raid(true, RAID_TIME);
-    sportsTeacherBehavior.raid(true, RAID_TIME);
-    // 队伍立刻解散、玩家从格子里放出来 —— 否则玩家站在队伍里能靠搜捕白嫖安全。
     peClassBehavior.onRaidStart();
     sound.cue('alert');
     notify('广播：所有老师注意，你们的教资要飞了。');
@@ -1291,7 +1309,6 @@ export function createGame({ document, window, location, performance, requestAni
         classroom.goHome();
         directorBehavior.goHome();
         backwallRoute.goHome();
-        sportsTeacherBehavior.goHome();
       }
     }
     // 右上角全局可疑度：一直显示，涨起来变色。
@@ -1391,6 +1408,7 @@ export function createGame({ document, window, location, performance, requestAni
     player.body.onGround = saved.onGround;
     const { pitch, startYaw, crouching, eyeH, bobT, jumpBuf, jumpNoiseT, wasAirborne } = saved;
     Object.assign(player, { pitch, startYaw, crouching, eyeH, bobT, jumpBuf, jumpNoiseT, wasAirborne });
+    input.crouch = crouching;
     R.camera.position.copy(player.eye);
     R.camera.rotation.set(player.pitch, player.yaw, 0, 'YXZ');
     elapsedPlay = resumeCheckpoint.elapsedPlay;
@@ -1398,12 +1416,6 @@ export function createGame({ document, window, location, performance, requestAni
   }
 
   function updateOpeningActors(dt, before, teacherControlled = true) {
-    const hitDesk = player.hitClassroomDesk;
-    if (hitDesk && !touchingDesk && teacherControlled) {
-      flashText(bumpEl, 'peng！');
-      opening.bump();
-    }
-    touchingDesk = hitDesk;
     opening.update(dt, before, { teacherControlled });
     friendToilet.update(dt, opening.friendReleased);
   }
@@ -1465,8 +1477,6 @@ export function createGame({ document, window, location, performance, requestAni
     updateFootsteps(dt, player.body.onGround && !player.sitting);
     updateOpeningActors(dt, previousPosition);
     if (!pendingRecovery) directorBehavior.update(dt);
-    objectiveEl.textContent = '目标：从教室后门溜出去';
-    if (!inOpening()) updateObjective();
   }
 
   function updateHallwayEntryFrame(dt, elapsed) {
@@ -1478,7 +1488,6 @@ export function createGame({ document, window, location, performance, requestAni
     updateFootsteps(dt, player.body.onGround);
     updateHallway();
     if (!pendingRecovery) directorBehavior.update(dt);
-    updateObjective();
   }
 
   function updateFreePlayFrame(dt, elapsed) {
@@ -1503,21 +1512,10 @@ export function createGame({ document, window, location, performance, requestAni
       stairCheckpointMarker.visible = false;
       captureCheckpoint('east-stairs', stairCheckpoint);
     }
-    bumpCooldown = Math.max(0, bumpCooldown - elapsed);
     const p = player.body.pos, room = level.classroom;
     const inRoom = p.x > room.x1 && p.x < room.x2 && p.z > room.z1 && p.z < room.z2 && Math.abs(p.y - room.floor * level.fh) < 2;
-    // 只要离开过教室一次，可疑值就不再享受 99 封顶的保护。
+    // 离开教室后，可疑度可以涨到全校搜捕阈值。
     if (!inRoom) everLeftClassroom = true;
-    if (legacyDebug && inRoom && player.body.hitWall && bumpCooldown <= 0) {
-      // 排除自己那张桌子：玩家一起身、稍微挪一下就会蹭到自己的桌沿，
-      // 原来判定只按"离任意课桌够近"，于是自己座位上动不动就 peng！一声
-      // 加可疑度 + 惊动老师。自己的桌子不该发出任何动静。
-      const nearDesk = level.desks.some(d => {
-        if (Math.abs(d.x - ownDeskX) < 0.3 && Math.abs(d.z - ownDeskZ) < 0.3) return false;
-        return Math.abs(p.x - d.x) < 0.39 + 0.34 + 0.12 && Math.abs(p.z - d.z) < 0.62 + 0.34 + 0.12;
-      });
-      if (nearDesk) { bumpCooldown = 0.6; flashText(bumpEl, 'peng！'); classroom.bump(); addHeat('bumpDesk'); }
-    }
     const wall = campus.lowWallSpot;
     if (rearHelpReady && raid <= 0 && Math.abs(p.y - wall.y) < 1.4 &&
         [wall, campus.rearGate].some(exit => Math.hypot(p.x - exit.x, p.z - exit.z) < 8) &&
@@ -1530,22 +1528,15 @@ export function createGame({ document, window, location, performance, requestAni
     if (endingSequence) return false;
     if (!pendingRecovery && !office.escorting) office.updateOffice(dt, elapsedPlay);
     office.updateDeskSearch(dt);
-    // 搜捕期间无视 dialogue：玩家在操场被体育老师拦住问话时触发搜捕，
-    // 如果还按 !dialogue 卡着，六个 NPC 会全部冻在原地（实测 raidT 已经是 20
-    // 但体育老师 mode 仍是 asking、位置一动不动，玩家站在操场永远抓不到）。
     const raiding = raid > 0;
     if (!pendingRecovery && (raiding || (legacyDebug && !dialogue))) classroom.update(dt);
     if (!pendingRecovery && (raiding || !dialogue) && !office.escorting) directorBehavior.update(dt);
-    if (!pendingRecovery && (raiding || !dialogue) && !office.escorting) sportsTeacherBehavior.update(dt);
-    // 体育课：队伍状态机（观察 / 报数 / 解散）。
-    // 搜捕时也要跑 —— 它要负责把队伍解散、把玩家从格子里放出来。
     if (!pendingRecovery && !office.escorting) peClassBehavior.update(dt);
     if (!pendingRecovery && !dialogue) updateGuard(dt);
     if (endingSequence) return false;
     updateSearchHud(routeState, office.deskSearching, office.deskProgress, office.deskWindow);
     if (!pendingRecovery && !dialogue && !ended) updateHallway();
     maybeStairFallback();
-    updateObjective();
     updateStatus(dt);
     return true;
   }
@@ -1606,7 +1597,7 @@ export function createGame({ document, window, location, performance, requestAni
       } else if (target?.type === 'deskSearch') {
         office.startDeskSearch(target);
       } else if (target?.interact) {
-        const changed = target.interact(player);
+        const changed = target.interact(player, fadeText);
         if (changed && target.type === 'item') sound.cue('paper');
         if (!changed && snackModels.has(target.id)) notify('背包满了。');
       } else if (!target && snackModels.has(inventory.selectedItem()?.id)) {
@@ -1619,6 +1610,7 @@ export function createGame({ document, window, location, performance, requestAni
     }
     input.interact = false;
     if (pendingRecovery && !ended) die(pendingRecovery);
+    if (!ended) updateObjective();
     duty.updatePresentation(ended || dialogue ? 0 : dt);
     updateCoordinates();
     R.render(t, { hurt: 0, flash: 0, lowHp: 0 });
@@ -1649,7 +1641,7 @@ export function createGame({ document, window, location, performance, requestAni
       opening: opening.getState(),
       hallway: { phase: hallwayPhase, checkpoint: rearThreshold.toArray(), friend: friendToilet.getState(), gate: level.hallwayGate?.getState() },
       intel: { friendIntel, zhangsanKnown, zhangsanMet, fallbackUsed, rearWallKnown, dogHoleKnown },
-      sports: sports.getState(), sportsTeacher: sportsTeacherBehavior.getState(),
+      sports: sports.getState(),
       canteenLady: { mode: 'idle', position: canteenLady.position.toArray() },
       office: office.getState(),
       route: { ...routeState, checkpoint: checkpoint ? checkpointName() : '未存档', recoveries, questions, hidingVisits, gateOpen, gateChecking: gateCheck > 0, hidden, objective: objectiveEl.textContent },
@@ -1669,9 +1661,10 @@ export function createGame({ document, window, location, performance, requestAni
       player.teleport(new THREE.Vector3(x, y, z), yaw);
       player.pitch = pitch;
       clearInput();
+      input.crouch = false;
     },
     // 测试钩子：直接触发全校搜捕。搜捕只能由 heat 涨满触发，
-    // 而 heat 又只能靠事件累积（撞桌子一次才 1.5），跑一个探针要几十秒。
+    // 而 heat 又只能靠事件累积，跑一个探针要几十秒。
     // 这里只给 ?test 用，正式游玩时不存在这个入口。
     raid: () => startRaid(),
     addHeat: (amount) => addHeatAmount(amount),

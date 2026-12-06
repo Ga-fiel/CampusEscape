@@ -572,6 +572,7 @@ export function createOfficeBehavior({ world, level, officeTeachers, player, cam
   return {
     get escorting() { return !!officeEscort; },
     get failed() { return officeFailed; },
+    get sealed() { return officeSealed; },
     get seen() { return officeSeen; },
     get attention() { return officeAttention; },
     get deskSearching() { return deskTarget !== null; },

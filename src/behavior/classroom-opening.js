@@ -7,6 +7,9 @@ const NOTE = 'opening-note';
 const MATH = 'math-paper';
 const NOTE_TEXT = '写了：帮个忙，就说你要去厕所\n然后从后门出去，帮我把门打开';
 const WRITING_DURATION = 5;
+const TURN_WARNING_SECONDS = 0.5;
+const TURN_WARNING = '老师要回头了，快躲起来';
+const FRONT_DOOR_FAILURE = '走前门太嚣张了，我还是走后门吧';
 const SCAN_DURATION = 2.5;
 const HALLWAY_THROW_DISTANCE = 7;
 const CONFIRM_TIME = 0.55;
@@ -22,6 +25,7 @@ const angleDelta = (from, to) => Math.atan2(Math.sin(to - from), Math.cos(to - f
 export function createClassroomOpening({
   scene, world, level, player, teacher, inventory, notify, showDialogue, showPickup, onFade,
   onFail, onEscape, onFriendDoor, onDoorSound = () => {}, onHallwayNote = () => {},
+  onTurnWarning = () => {}, onClearTurnWarning = () => {},
   speak = (speaker, text) => notify?.(`${speaker}：${text}`),
 }) {
   const { rearDoor, frontDoor, friend, classmates, book, desk } = level.opening;
@@ -247,17 +251,12 @@ export function createClassroomOpening({
   }
 
   function beginScan() {
+    onClearTurnWarning(TURN_WARNING);
     phase = 'scanning';
     phaseTime = SCAN_DURATION;
     exposure = 0;
   }
 
-  /** A desk bump starts one full scan without refreshing a scan already underway. */
-  function bump() {
-    if (!active() || !inRoom(player.body.pos) || phase === 'scanning' || chalkFlight) return false;
-    beginScan();
-    return true;
-  }
 
   /** Confirms detection only when the stood-up player stays in visible classroom space. */
   function playerVisible() {
@@ -306,7 +305,9 @@ export function createClassroomOpening({
         chalk.visible = false;
         setTeacherPointing(teacher, false);
         outcome = 'failed';
-        onFail?.(failCause === 'rear-door' ? REAR_DOOR_FAILURE : CHALK_FAILURE);
+        const reason = failCause === 'front-door' ? FRONT_DOOR_FAILURE
+          : failCause === 'rear-door' ? REAR_DOOR_FAILURE : CHALK_FAILURE;
+        onFail?.(reason);
       }
       return;
     }
@@ -400,7 +401,13 @@ export function createClassroomOpening({
       if (friendPhase === 'left' && (phaseTime -= dt) <= 0) beginWriting();
     } else if (phase === 'writing') {
       writeAtBoard(dt);
-      if ((phaseTime -= dt) <= 1e-8) beginScan();
+      const beforeWarning = phaseTime > TURN_WARNING_SECONDS + 1e-8;
+      phaseTime -= dt;
+      if (beforeWarning && phaseTime <= TURN_WARNING_SECONDS + 1e-8 && inRoom(player.body.pos)) {
+        phaseTime = TURN_WARNING_SECONDS;
+        onTurnWarning(TURN_WARNING);
+      }
+      if (phaseTime <= 1e-8) beginScan();
     } else if (phase === 'scanning') {
       const middle = { x: (room.x1 + room.x2) / 2, z: (room.z1 + room.z2) / 2 };
       const sweep = (0.5 - phaseTime / SCAN_DURATION) * 1.24;
@@ -441,6 +448,7 @@ export function createClassroomOpening({
   function update(dt, previousPosition = before, { teacherControlled = true } = {}) {
     if (!Number.isFinite(dt) || dt <= 0) return;
     const position = player.body.pos;
+    if (!inRoom(position) && inRoom(previousPosition)) onClearTurnWarning(TURN_WARNING);
     if (active()) {
       if (crossed(frontDoor, previousPosition, position)) startFailure('front-door');
       if (position.z < rearDoor.z) rearCrossed = false;
@@ -530,7 +538,7 @@ export function createClassroomOpening({
 
   reset();
   return { interactables: students, interact, heldHint, acceptsHeldTarget, prioritizesHeldInteraction,
-    bump, preparePlayerMovement, update, getState, restore, reset,
+    preparePlayerMovement, update, getState, restore, reset,
     get active() { return active(); },
     get friendReleased() { return friendPhase === 'left'; },
     get playerLocked() { return Boolean(chalkFlight); },

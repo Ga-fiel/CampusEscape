@@ -28,7 +28,7 @@ export function createGameHud({ document, later, cancel }) {
   const routeProgressEl = document.getElementById('route-progress');
 
   function speak(who, say) {
-    centerFadeEl.classList.remove('bump-anim');
+    centerFadeEl.classList.remove('bump-anim', 'turn-warning');
     speechWho.textContent = who;
     speechSay.textContent = say;
     speechEl.classList.remove('bump-anim');
@@ -38,6 +38,7 @@ export function createGameHud({ document, later, cancel }) {
 
   function fadeText(text) {
     speechEl.classList.remove('bump-anim');
+    centerFadeEl.classList.remove('turn-warning');
     flashText(centerFadeEl, text);
   }
 

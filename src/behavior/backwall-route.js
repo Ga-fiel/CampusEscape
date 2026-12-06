@@ -126,12 +126,10 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
   }
 
   function canDetect() {
-    if (observationWindow > 0 || isHidden() || player.hiddenIn || inventory.selectedItem()?.id === 'broom') return false;
+    if (observationWindow > 0 || isHidden() || player.hiddenIn) return false;
     const p = player.body.pos;
-    // 西墙沿线和食堂与小卖部之间的巷口，以地面层为限。
-    const alongWall = p.x > wallX && p.x < -66 && p.z > 10 && p.z < 46;
-    const betweenBuildings = p.x >= -66 && p.x < -60 && p.z > 34 && p.z < 40;
-    if (Math.abs(p.y - home.y) > 1.65 || !(alongWall || betweenBuildings)) return false;
+    // 以老师为圆心、半径 8.5 米内才可能被注意，超出则无视。
+    if (Math.abs(p.y - home.y) > 1.65 || nav.distance(p) > 8.5) return false;
     eye.copy(teacher.position).y += mode === 'sitting' ? 1.17 : 1.55;
     playerEye.copy(p).y += player.crouching ? 0.55 : 1.4;
     return world.hasLineOfSight(eye, playerEye);
@@ -373,7 +371,7 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
   const wire = {
     id: 'backwall-wire', type: 'search', mesh: campus.holeWire.mesh,
     get label() {
-      if (wireOpened) return '铁网已剪开，按住 C 蹲着钻出去';
+      if (wireOpened) return '铁网已剪开，按 C 蹲下后再钻出去';
       return inventory.has('pliers') ? '按住 F 剪开铁网（可中断）' : '需要钳子；器材室应该有吧...';
     },
     isNearby() {
@@ -555,7 +553,7 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
     if (wireOpened && !holeEscaped && player.body.pos.z < holeZ - 0.85 &&
         Math.abs(player.body.pos.x - holeX) < hole.x2 - hole.x1 && Math.abs(player.body.pos.y) < 1.5) {
       if (player.crouching) { holeEscaped = true; onWin('后墙 · 狗洞'); }
-      else notify('洞口太矮，按住 C 蹲着过去。');
+      else notify('洞口太矮，按 C 蹲下后再过去。');
     }
 
     const p = player.body.pos;

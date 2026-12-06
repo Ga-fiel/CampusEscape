@@ -371,6 +371,29 @@ export function buildSchool(scene, world, random = Math.random) {
     return entry;
   })();
 
+  const eastStairDoorZ = 1.66;
+  const eastStairDoorWidth = stairDoorGap[1] - stairDoorGap[0];
+  const eastStairDoorHeight = stairDoorGap[3];
+  const eastStairDoorGap = [eastStairDoorZ - eastStairDoorWidth / 2, eastStairDoorZ + eastStairDoorWidth / 2, 0, eastStairDoorHeight];
+  {
+    const x = SE.x1 - 0.03;
+    const { mesh, collider: bounds } = box(x, FH, eastStairDoorZ, 0.12, eastStairDoorHeight, eastStairDoorWidth,
+      { dynamic: true, ink: INK.RED });
+    const handle = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.095, 0.12), makeInkMaterial({ ink: INK.ORANGE }));
+    handle.position.z = 0.18 - eastStairDoorWidth / 2;
+    mesh.add(handle);
+    const entry = {
+      id: 'east-stair-door-2f', type: 'door', label: '查看楼梯门', locked: true, isOpen: false,
+      x, z: eastStairDoorZ, floorY: FH, width: eastStairDoorWidth, height: eastStairDoorHeight, mesh, collider: bounds,
+      interact(_player, notify) {
+        notify?.('门从另一边锁上了');
+        return false;
+      },
+    };
+    bounds.data.door = entry;
+    interactables.push(entry);
+  }
+
   // ---------------- 外墙 + 房间 ----------------
   for (let f = 0; f < FLOORS; f++) {
     const y = f * FH;
@@ -417,7 +440,7 @@ export function buildSchool(scene, world, random = Math.random) {
 
     // 楼梯间与走廊之间的隔墙（留 1.4m 门洞）
     wallZ(0, Z1, SW.x2, y, FH, 0.35, [stairDoorGap]);
-    wallZ(0, Z1, SE.x1, y, FH, 0.35, [stairDoorGap]);
+    wallZ(0, Z1, SE.x1, y, FH, 0.35, [f === 1 ? eastStairDoorGap : stairDoorGap]);
 
     // 房间前墙（走廊侧 z=0）：前后两个门 + 四个观察窗（左右各两个）
     const walls = new Set();

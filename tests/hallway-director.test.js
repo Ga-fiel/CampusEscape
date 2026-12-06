@@ -90,6 +90,7 @@ test('the toilet excuse starts supervision and advances the next questioning to 
   assert.equal(state.dialogue, null);
   assert.equal(state.director.toiletSupervising, true);
   assert.equal(state.director.interrogationStage, 2);
+  assert.equal(state.route.objective, '教导主任在看着还是老实躲厕所一会吧');
   assert.equal(game.document.getElementById('center-fade').textContent, '主任：赶紧去，别耽误上课');
 });
 

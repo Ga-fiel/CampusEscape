@@ -107,6 +107,7 @@ test('seated note delivery opens the rear door and its checkpoint survives defea
     state = game.step(FRAME, { back: false, right: true });
   }
   assert.equal(state.opening.outcome, 'escaped');
+  assert.equal(state.route.objective, '成功出来了');
   assert.ok(state.player.position[2] >= 0);
   assert.ok(state.opening.rearDoor.progress < 1, 'Checkpoint should capture the door mid-swing');
   assert.equal(state.opening.friendPhase, 'walking');
@@ -176,6 +177,7 @@ test('trying the rear door before the friend helps ends with chalk and no checkp
   state = game.step(0.75);
   assert.equal(state.opening.outcome, 'failed');
   assert.equal(state.ended, '开门的声音太大了，被老师注意到了。想个办法把门开开');
+  assert.match(state.route.objective, /找个纸条传给朋友/);
   assert.equal(game.getCheckpoint(), null);
   const buttons = game.document.getElementById('ending-options').children;
   assert.deepEqual(buttons.map(button => button.textContent), ['从头开始']);
@@ -209,8 +211,30 @@ test('walking through the initially open front door triggers defeat', () => {
 
   const defeated = game.step(0.75, { right: false });
   assert.equal(defeated.opening.outcome, 'failed');
-  assert.equal(defeated.ended, '擅自下座位被老师逮到了');
+  assert.equal(defeated.ended, '走前门太嚣张了，我还是走后门吧');
+  assert.equal(defeated.route.objective, defeated.ended);
   assert.equal(game.getCheckpoint(), null);
+});
+
+test('the turn warning gives the player half a second before the teacher scans', () => {
+  const game = createHeadlessGame(OPTIONS);
+  const warning = game.document.getElementById('center-fade');
+  game.step(4.45);
+  assert.notEqual(warning.textContent, '老师要回头了，快躲起来');
+  const warned = game.step(FRAME);
+  assert.equal(warning.textContent, '老师要回头了，快躲起来');
+  assert.equal(warning.classList.contains('turn-warning'), true);
+  assert.equal(warned.opening.phase, 'writing');
+  assert.equal(game.step(0.45).opening.phase, 'writing');
+  assert.equal(game.step(FRAME).opening.phase, 'scanning');
+  assert.equal(warning.classList.contains('turn-warning'), false);
+});
+
+test('the turn warning is not shown to a player already outside the classroom', () => {
+  const game = createHeadlessGame(OPTIONS);
+  game.teleport(-7, 8, 1.5);
+  assert.equal(game.step(4.55).opening.phase, 'writing');
+  assert.notEqual(game.document.getElementById('center-fade').textContent, '老师要回头了，快躲起来');
 });
 
 test('the teacher scans past the seated player but catches the standing player', () => {

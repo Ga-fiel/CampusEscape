@@ -1070,7 +1070,6 @@ function standingStudent({ spiky = false } = {}) {
 // 保留模型索引与原站位数据给已有调试调用。
 export function buildPeClass(scene, {
   origin = new THREE.Vector3(107.59, -0.02, -8.95),
-  teacherRotationY = Math.PI / 2,
   rows = 3,
   perRow = 10,
   gapToFirst = 5.0,
@@ -1078,13 +1077,6 @@ export function buildPeClass(scene, {
   colGap = 1.2,
   friendIndex = 6,
 } = {}) {
-  // 老师：面向 -x。前方 = (-sin(yaw), -cos(yaw))，yaw = PI/2 → (-1, 0)。
-  const teacher = buildSportsTeacher(scene, {
-    position: origin.clone(),
-    rotationY: teacherRotationY,
-  });
-  // 学生队形：整队中心在老师前方 gapToFirst 米处。
-  // 三排沿 x 方向往后铺（离老师最近的一排就在 gapToFirst 处）。
   const students = [];
   const slots = [];
   const cx = origin.x - gapToFirst;
@@ -1108,5 +1100,5 @@ export function buildPeClass(scene, {
       slots.push({ row: r, col: c, index, x: home.x, y: home.y, z: home.z, friend: isFriend });
     }
   }
-  return { teacher, students, slots, origin: origin.clone(), rows, perRow, rowGap, colGap, friendIndex };
+  return { students, slots, origin: origin.clone(), rows, perRow, rowGap, colGap, friendIndex };
 }

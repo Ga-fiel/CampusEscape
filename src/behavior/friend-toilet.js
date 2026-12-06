@@ -82,7 +82,7 @@ export function createFriendToilet({ world, level, speak, showDialogue, notify, 
     dialogueStage = 'initial';
     const options = [
       { text: '我去厕所对面那间教师办公室摸一张', onSelect: () => chooseIntel('front') },
-      { text: '我不打算走正门', onSelect: () => chooseIntel('back') },
+      { text: '我去后墙', onSelect: () => chooseIntel('back') },
     ];
     if (paperOptionAvailable()) options.push({ text: '把纸递给他', onSelect: offerPaper });
     return showDialogue?.({ speaker: NAME, text: INTEL_TEXT, options });
