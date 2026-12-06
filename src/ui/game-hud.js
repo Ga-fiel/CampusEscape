@@ -61,35 +61,18 @@ export function createGameHud({ document, later, cancel }) {
 
   function updateSearchHud(routeState, deskSearching, deskProgress, deskWindow) {
     routeProgressEl.textContent = routeState.label || '';
-    searchEl.classList.toggle('desk-timing', deskSearching);
     const searching = deskSearching || !!routeState.searching;
+    searchEl.classList.toggle('desk-timing', searching);
     searchEl.classList.toggle('on', searching);
+    searchCursorEl.style.opacity = searching ? '1' : '0';
     if (searching) {
-      const progress = deskSearching ? deskProgress : (routeState.searchProgress || 0);
-      const danger = deskSearching ? deskWindow : routeState.searchDanger;
-      const inDangerNow = !deskSearching && !!routeState.searchInDanger;
-      const pct = Math.round(progress * 100);
-      searchLab.textContent = deskSearching
-        ? '指针进入黄区时按空格'
-        : `翻找${routeState.searchSpot} ${pct}%`;
-      searchFill.style.width = deskSearching ? '0%' : `${pct}%`;
-      // 游标：一条黑竖线跟着白条前沿走，标出"现在搜到哪儿了"。
-      // 白条只给长度，游标给刻度 —— 在黄区里判断"还能按多久"要看这条线。
-      searchCursorEl.style.left = `${pct}%`;
-      searchCursorEl.style.opacity = '1';
-      // 黄色危险区：画在条子底层，白条压在上面推进。
-      // 踩进黄区还没松手 → 整条闪一下并提示"松手"，这是这个机制唯一的提示。
-      if (danger) {
-        searchDangerEl.style.left = `${Math.round(danger.start * 100)}%`;
-        searchDangerEl.style.width = `${Math.round((danger.end - danger.start) * 100)}%`;
-      }
-      searchEl.classList.toggle('warn', inDangerNow);
-      if (inDangerNow) {
-        searchLab.textContent = `松手！${routeState.searchSpot} ${pct}%`;
-      }
-    } else {
-      searchEl.classList.remove('warn');
-      searchCursorEl.style.opacity = '0';
+      const progress = deskSearching ? deskProgress : routeState.searchProgress;
+      const window = deskSearching ? deskWindow : routeState.searchDanger;
+      searchLab.textContent = '指针进入黄区时按空格';
+      searchFill.style.width = '0%';
+      searchCursorEl.style.left = `${Math.round(progress * 100)}%`;
+      searchDangerEl.style.left = `${Math.round(window.start * 100)}%`;
+      searchDangerEl.style.width = `${Math.round((window.end - window.start) * 100)}%`;
     }
   }
 

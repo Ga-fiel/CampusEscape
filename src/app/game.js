@@ -85,7 +85,7 @@ export function createGame({ document, window, location, performance, requestAni
         '数学试卷': '考得还不错的试卷，上面有几行笔记。',
         '请假条（未签名）': '一张还没有教师签字的请假条。现在这样交给门卫也不会算数。',
         '请假条': '教师签字已经补全，可以作为正门的离校凭证。',
-        '可乐': '一瓶冰可乐。张三托你带的。',
+        '可乐': '一瓶可口可乐',
         '钳子': '一把老虎钳，看着挺唬人。',
         '椅子': '可以拿来垫脚，按 G 放下。',
       };
@@ -120,6 +120,7 @@ export function createGame({ document, window, location, performance, requestAni
     onMapIntel: markRearExits,
     onFade: fadeText,
     onHelpRearWall: () => { if (!rearHelpUsed) rearHelpReady = true; },
+    onConversationFinished: () => captureCheckpoint('zhangsan'),
   });
   interactables.push(...peClassBehavior.interactables);
   const input = {
@@ -169,7 +170,9 @@ export function createGame({ document, window, location, performance, requestAni
   let questions = 0;
   let hidingVisits = 0;
   let checkpoint = resumeCheckpoint;
-  const checkpointName = () => checkpoint?.checkpointId === 'east-stairs' ? '东楼梯平台' : '教室后门';
+  const checkpointNames = { 'classroom-rear': '教室后门', 'east-stairs': '东楼梯平台', zhangsan: '张三旁', shop: '小卖部门口' };
+  const checkpointName = () => checkpointNames[checkpoint?.checkpointId] ?? '教室后门';
+  const visitedCheckpoints = new Set(resumeCheckpoint?.visitedCheckpoints ?? (checkpoint ? [checkpoint.checkpointId] : []));
   let hidden = false;
 
   const hideBins = campus.hideBins || [];
@@ -648,7 +651,8 @@ export function createGame({ document, window, location, performance, requestAni
       return;
     }
     if (e.code === 'Escape' && !e.repeat && started && !ended) {
-      if (pausedAt === null) pauseGame(); else resumeGame();
+      if (map.isOpen()) { map.close(); lockPointer(); }
+      else if (pausedAt === null) pauseGame(); else resumeGame();
       e.preventDefault();
       return;
     }
@@ -666,6 +670,7 @@ export function createGame({ document, window, location, performance, requestAni
     }
     if (e.code === 'Space' && !e.repeat) {
       if (office.deskSearching) office.stopDeskSearch();
+      else if (backwallRoute.searching) backwallRoute.stopSearch();
       else input.jump = true;
       e.preventDefault();
     }
@@ -725,8 +730,20 @@ export function createGame({ document, window, location, performance, requestAni
   const stairCheckpoint = new THREE.Vector3(27.75, 2, -3.42);
   const stairCheckpointMarker = checkpointMarker.clone();
   stairCheckpointMarker.position.copy(stairCheckpoint).y += 0.035;
-  stairCheckpointMarker.visible = checkpoint?.checkpointId !== 'east-stairs';
+  stairCheckpointMarker.visible = !visitedCheckpoints.has('east-stairs');
   R.scene.add(checkpointMarker, stairCheckpointMarker);
+  const campusCheckpoints = [
+    { id: 'zhangsan', position: new THREE.Vector3(61.62, 1.37, 50.78) },
+    { id: 'shop', position: new THREE.Vector3(-55.63, 0.60, 52.89) },
+  ];
+  for (const spot of campusCheckpoints) {
+    const marker = checkpointMarker.clone();
+    const { x, y, z } = spot.position;
+    marker.position.set(x, world.groundBelow(x, y + 0.1, z, 2) + 0.035, z);
+    marker.visible = !visitedCheckpoints.has(spot.id);
+    spot.marker = marker;
+    R.scene.add(marker);
+  }
 
   // 第三关只记录玩家亲自获得的情报；地图本身始终完整可见。
   let friendIntel = null;
@@ -1142,7 +1159,7 @@ export function createGame({ document, window, location, performance, requestAni
   function objectiveText() {
     if (inOpening()) {
       const { rearAuthorized } = opening.getState();
-      return rearAuthorized ? '趁老师没注意，从教室后门溜出去' : '在课桌上找草稿纸，写张纸条传给朋友，请他打开后门';
+      return rearAuthorized ? '趁老师没注意，从教室后门溜出去' : '在课桌上找到草稿纸，折成字条传给后门处绿色衣服的朋友，请他打开后门';
     }
     const { stage, routeChoice } = peClassBehavior.getState();
     const hasBlankSlip = inventory.has('leave-slip-blank');
@@ -1158,10 +1175,12 @@ export function createGame({ document, window, location, performance, requestAni
     if (stage === 'offer' || stage === 'cola') {
       return inventory.has('cola') ? '回去给张三可乐' : '去小卖部弄瓶可乐吧';
     }
-    if (hasBlankSlip || office.sealed) return '去找张三帮忙吧';
+    if (!zhangsanMet && !duty.leftAreaWithIntel && duty.objective) return duty.objective;
+    if (hasBlankSlip || office.sealed) return '打开地图去找张三帮忙吧';
     if (stage === 'routes') return '问问张三怎么离开校园';
+    if (!zhangsanMet && duty.leftAreaWithIntel) return duty.objective;
     if (friendIntel === 'front') return '蹲下偷偷进入厕所对面的办公室，尽量不要引起老师的注意力';
-    if (friendIntel === 'back' || zhangsanKnown) return '去找张三打听一点情况吧';
+    if (friendIntel === 'back' || zhangsanKnown) return '打开地图去找张三打听一点情况吧';
 
     const { x, y, z } = player.body.pos;
     const toilet = level.toiletBounds;
@@ -1359,16 +1378,18 @@ export function createGame({ document, window, location, performance, requestAni
   }
 
   function captureCheckpoint(checkpointId, position = player.body.pos) {
-    const atStairs = checkpointId === 'east-stairs';
+    visitedCheckpoints.add(checkpointId);
+    for (const spot of campusCheckpoints) if (spot.id === checkpointId) spot.marker.visible = false;
     checkpoint = {
       version: 1, checkpointId, seed, elapsedPlay, classDeadline, opening: opening.getState(), inventory: inventory.getState(),
       duty: duty.snapshot(),
-      backwall: atStairs ? backwallRoute.getCheckpointState() : undefined,
+      visitedCheckpoints: [...visitedCheckpoints],
+      backwall: backwallRoute.getCheckpointState(),
       hallway: true, hallwayPhase, friendToilet: friendToilet.getState(), hallwayGate: level.hallwayGate?.getState(),
       intel: { friendIntel, zhangsanKnown, zhangsanMet, fallbackUsed, rearWallKnown, dogHoleKnown },
       levelFour: { zhangsan: peClassBehavior.serialize(), ...office.getCheckpointState(), rearHelpReady, rearHelpUsed },
       directorPursuitShown,
-      player: { position: position.toArray(), velocity: atStairs ? [0, 0, 0] : player.body.vel.toArray(),
+      player: { position: position.toArray(), velocity: checkpointId === 'classroom-rear' ? player.body.vel.toArray() : [0, 0, 0],
         yaw: player.yaw, pitch: player.pitch, startYaw: player.startYaw, crouching: player.crouching, height: player.body.height,
         eyeH: player.eyeH, onGround: player.body.onGround, bobT: player.bobT, jumpBuf: player.jumpBuf,
         jumpNoiseT: player.jumpNoiseT, wasAirborne: player.wasAirborne },
@@ -1426,7 +1447,7 @@ export function createGame({ document, window, location, performance, requestAni
         Math.hypot(p.x - rearThreshold.x, p.z - rearThreshold.z) <= 0.6) {
       if (hallwayPhase === 'waiting') hallwayPhase = 'active';
       checkpointMarker.visible = false;
-      if (checkpoint?.checkpointId !== 'east-stairs') captureCheckpoint('classroom-rear');
+      if (!checkpoint || checkpoint.checkpointId === 'classroom-rear') captureCheckpoint('classroom-rear');
       return;
     }
     if (hallwayPhase === 'complete') return;
@@ -1505,7 +1526,13 @@ export function createGame({ document, window, location, performance, requestAni
     updateHiding();
     updateBinMarkers(dt);
     if (!office.escorting) duty.update(dt);
+    if (duty.leftAreaWithIntel) learnZhangsanPosition();
     const feet = player.body.pos;
+    if (!office.escorting && player.body.onGround && !player.hiddenIn && !pendingRecovery) {
+      const spot = campusCheckpoints.find(({ marker }) => marker.visible &&
+        Math.abs(feet.y - marker.position.y) < 0.35 && Math.hypot(feet.x - marker.position.x, feet.z - marker.position.z) <= 0.65);
+      if (spot) captureCheckpoint(spot.id);
+    }
     if (stairCheckpointMarker.visible && !office.escorting && player.body.onGround &&
         Math.abs(feet.y - stairCheckpoint.y) < 0.3 && Math.abs(feet.x - stairCheckpoint.x) <= 1.3 &&
         feet.z >= -4.85 && feet.z <= -2.55) {

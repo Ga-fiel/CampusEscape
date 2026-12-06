@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHeadlessGame } from '../src/app/headless.js';
+import { createBackwallRoute } from '../src/behavior/backwall-route.js';
+import { Vector3, Scene } from '../vendor/three/three.module.js';
 
 const FRAME = 0.05;
 const createAt = (x, y, z, options = {}) => createHeadlessGame({
@@ -48,6 +50,86 @@ test('the north-wall wire can still be cut and the crawl exit can be used', () =
   assert.match(state.ended, /后墙 · 狗洞/);
 });
 
+function createEquipmentSearch(rolls) {
+  const searchSpots = ['纸箱', '抽屉'].map((label, index) => ({
+    x: index, y: 0, z: 0, label, heat: 4 + index, mesh: { visible: true },
+  }));
+  const player = { body: { pos: new Vector3() }, world: {} };
+  const items = new Set();
+  const events = [];
+  const route = createBackwallRoute({
+    scene: new Scene(), player,
+    campus: {
+      searchSpots, pickups: [], wall: { x1: -20, z1: -20 }, rearGate: {},
+      hole: { x1: -2, x2: 2 }, holeWire: { mesh: {} },
+      rearTeacherSeat: new Vector3(-25, 0, 0), lowWall: { z1: 0, z2: 1 },
+    },
+    inventory: { has: id => items.has(id), add: id => (items.add(id), true) },
+    random: () => rolls.shift() ?? 0.5,
+    notify: text => events.push(text),
+    onHeat: amount => events.push(amount),
+    onNoise: () => events.push('noise'),
+    onRacket: (label, extra) => events.push([label, extra]),
+  });
+  return { route, spots: route.interactables.slice(0, searchSpots.length), player, items, events };
+}
+
+test('equipment search sweeps back after F and opens the selected container on a timed confirmation', () => {
+  const { route, spots, items, events } = createEquipmentSearch([0.75, 0.5]);
+  const idle = route.update(2, true);
+  assert.equal(idle.searching, false);
+  assert.equal(idle.searchDanger, null);
+  assert.equal(idle.searchInDanger, false);
+  assert.equal(spots[1].interact(), true);
+  const start = route.update(0, false);
+  assert.equal(start.searchSpot, '抽屉');
+  assert.equal(start.searchProgress, 0);
+  assert.deepEqual(start.searchDanger, { start: 0.44, end: 0.67 });
+  assert.ok(route.update(1.3, false).searchProgress > 0.89);
+  assert.equal(spots[1].interact(), false);
+  const returning = route.update(0.8, false);
+  assert.ok(returning.searchProgress < 0.89);
+  assert.equal(returning.searchInDanger, true);
+  assert.equal(returning.openedSpots, 0);
+  assert.deepEqual(events, []);
+
+  route.stopSearch();
+  const opened = route.update(0, false);
+  assert.equal(opened.searching, false);
+  assert.equal(opened.openedSpots, 1);
+  assert.equal(items.has('pliers'), true);
+  assert.equal(spots[1].mesh.visible, false);
+  assert.deepEqual(events.slice(0, 2), [5, 'noise']);
+  assert.equal(spots[1].interact(), false);
+});
+
+test('equipment search only charges the first two misses and walking away cancels it', () => {
+  const { route, spots, player, items, events } = createEquipmentSearch([0.75]);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    assert.equal(spots[0].interact(), true);
+    route.stopSearch();
+    assert.equal(route.searching, false);
+  }
+  assert.deepEqual(events, [['纸箱', 3], ['纸箱', 3], ['纸箱', 0]]);
+  assert.equal(route.update(0, false).openedSpots, 0);
+  assert.equal(spots[0].mesh.visible, true);
+
+  assert.equal(spots[0].interact(), true);
+  assert.equal(route.update(0.8, false).searchInDanger, true);
+  player.body.pos.x = 6;
+  assert.equal(route.update(FRAME, false).searching, false);
+  route.stopSearch();
+  assert.equal(events.length, 3);
+
+  player.body.pos.x = 0;
+  assert.equal(spots[0].interact(), true);
+  assert.equal(route.update(0.8, false).searchInDanger, true);
+  route.stopSearch();
+  assert.equal(items.has('pliers'), false);
+  assert.equal(route.update(0, false).openedSpots, 1);
+  assert.deepEqual(events.slice(3, 5), [4, 'noise']);
+});
+
 test('C toggles crouching and a repeated keydown keeps the current stance', () => {
   const game = createAt(-69, 0, 48.5);
   game.step(0.2);
@@ -89,27 +171,101 @@ test('Zhang San updates the objective for cola and the signed front-gate route',
   assert.equal(choose('收好请假条').route.objective, '可以从正门溜出去了');
 });
 
-test('Zhang San updates the objective when the player chooses to return to the office or vault the wall', () => {
-  const game = createAt(60.8, 0.09, 52.7);
-  game.give('cola', '可乐');
-  game.step(FRAME);
-  function choose(text) {
-    const index = game.getState().dialogue?.options.indexOf(text) ?? -1;
-    assert.ok(index >= 0, text);
-    game.choose(index);
-    return game.step(FRAME);
-  }
-  press(game, 'KeyF');
-  choose('....');
-  choose('行，我去小卖部。');
-  press(game, 'KeyF');
-  choose('买到了');
-  choose('我没拿到请假条，还有别的办法吗？');
-  assert.equal(choose('算了，我还是去办公室试一下拿条子吧。').route.objective, '回去办公室拿请假条');
-  press(game, 'KeyF');
-  choose('我还想问问后墙。');
-  choose('行，那具体怎么办？');
-  assert.match(choose('明白了').route.objective, /绕过后门老师爬墙出去/);
+for (const [choice, objective, rearWallKnown, dogHoleKnown] of [
+  ['后墙是什么情况', /绕过后门老师爬墙出去/, true, false],
+  ['狗洞是什么情况', /去器材室看看是否可以找一把钳子/, true, true],
+  ['算了我还是去办公室试一下拿条子吧', /回去办公室拿请假条/, false, false],
+]) {
+  test(`Zhang San updates the objective and follow-up menu for ${choice}`, () => {
+    const game = createAt(60.8, 0.09, 52.7);
+    game.give('cola', '可乐');
+    game.step(FRAME);
+    function choose(text) {
+      const index = game.getState().dialogue?.options.indexOf(text) ?? -1;
+      assert.ok(index >= 0, text);
+      assert.equal(game.choose(index), true);
+      return game.step(FRAME);
+    }
+    press(game, 'KeyF');
+    choose('....');
+    choose('行，我去小卖部。');
+    press(game, 'KeyF');
+    choose('买到了');
+    assert.deepEqual(choose('我没拿到请假条，还有别的办法吗？').dialogue.options, [
+      '后墙是什么情况', '狗洞是什么情况', '算了我还是去办公室试一下拿条子吧',
+    ]);
+    const branch = choose(choice);
+    assert.match(branch.route.objective, objective);
+    const closed = branch.dialogue ? choose('明白了') : branch;
+    assert.equal(closed.dialogue, null);
+    assert.match(closed.route.objective, objective);
+    assert.equal(closed.intel.rearWallKnown, rearWallKnown);
+    assert.equal(closed.intel.dogHoleKnown, dogHoleKnown);
+    if (dogHoleKnown) assert.equal(game.document.getElementById('center-fade').textContent, '地图已更新');
+
+    const { dialogue } = press(game, 'KeyF');
+    assert.equal(dialogue.text, '咋了');
+    assert.deepEqual(dialogue.options, ['我拿到条了', '没事']);
+    assert.equal(game.choose(0), false);
+    assert.equal(choose('没事').dialogue, null);
+    game.give('leave-slip-blank', '请假条（未签名）');
+    press(game, 'KeyF');
+    assert.equal(choose('我拿到条了').dialogue.text, '行');
+    assert.equal(choose('收好请假条').route.objective, '可以从正门溜出去了');
+    assert.equal(game.document.getElementById('center-fade').textContent, '好了，出门的时候自然点，别自己先露怯。');
+  });
+}
+
+test('Zhang San signals completed conversations after inventory and route updates', async () => {
+  const { createPeClass } = await import('../src/behavior/pe-class.js');
+  let card;
+  const events = [];
+  const items = new Set(['cola']);
+  const peClass = createPeClass({
+    peClass: { students: [{ position: { clone: () => ({}), set() {} }, rotation: {} }], friendIndex: 0 },
+    inventory: { has: id => items.has(id), remove: id => items.delete(id), add: id => !!items.add(id) },
+    showDialogue: next => { card = next; return true; },
+    onMapIntel: intel => events.push(intel),
+    onFade: text => events.push(text),
+    onConversationFinished: () => {
+      assert.equal(peClass.isBusy(), false);
+      const { stage, routeChoice } = peClass.serialize();
+      events.push({ stage, routeChoice, items: [...items] });
+    },
+  });
+  const { interact } = peClass.interactables[0];
+  const choose = index => card.options[index].onSelect();
+  interact();
+  choose(0);
+  assert.deepEqual(events, []);
+  choose(0);
+  assert.deepEqual(events.splice(0), [{ stage: 'cola', routeChoice: null, items: ['cola'] }]);
+  interact();
+  choose(0);
+  choose(0);
+  choose(1);
+  assert.deepEqual(events, []);
+  choose(0);
+  choose(0);
+  assert.deepEqual(events.splice(0), [
+    { rearWall: true, dogHole: true },
+    '地图已更新',
+    { stage: 'return', routeChoice: 'hole', items: [] },
+  ]);
+  interact();
+  choose(0);
+  peClass.onRaidStart();
+  choose(1);
+  assert.deepEqual(events, []);
+  items.add('leave-slip-blank');
+  interact();
+  choose(0);
+  assert.deepEqual(events, []);
+  choose(0);
+  assert.deepEqual(events, [
+    '好了，出门的时候自然点，别自己先露怯。',
+    { stage: 'return', routeChoice: 'signed', items: ['leave-slip'] },
+  ]);
 });
 
 test('the first walk downstairs shows the revised thought', () => {

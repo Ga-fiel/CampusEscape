@@ -2,6 +2,7 @@ import * as THREE from '../../vendor/three/three.module.js';
 
 const BROOM_ID = 'broom';
 const LANDING = { x1: 26, x2: 32, z1: -4.6, z2: -2.8, y: 2 };
+const LOWER_FLIGHT = { x1: 26, x2: 29, z1: -2.8, z2: 0.8 };
 const STUDENTS_CENTER = new THREE.Vector3(5.29, 0.06, 9.86);
 const TEACHER_VIEW = { x1: 21.5, x2: 26, z1: 1.1, z2: 13, range: 8.5 };
 const FALL_INTERVAL = 0.09;
@@ -25,6 +26,8 @@ export function createDuty({ area, player, world, inventory, showDialogue, fadeT
   let helped = false;
   let taken = -1;
   let studentTalked = false;
+  let learnedDisguise = false;
+  let leftDutyArea = false;
   let teacherState = 1;
   let studentsNoticed = false;
   let dialogueVersion = 0;
@@ -112,7 +115,10 @@ export function createDuty({ area, player, world, inventory, showDialogue, fadeT
     const finish = () => { studentTalked = true; };
     return talk(speaker, '谢谢你哈同学，额....你这是要溜出去吗？', [
       ['是的（告诉他实情）', () => talk(speaker,
-        '那你拿一把扫把先，那老师就在外面看着，直接出去不好，假装是值日生吧', [['好诶，谢谢', finish]])],
+        '那你拿一把扫把先，那老师就在外面看着，直接出去不好，假装是值日生吧', [['好诶，谢谢', () => {
+          learnedDisguise = true;
+          finish();
+        }]])],
       ['没有，我就路过（不和他说实话）', () => talk(speaker, '哦哦好的', [['结束对话', finish]])],
     ]);
   }
@@ -171,8 +177,11 @@ export function createDuty({ area, player, world, inventory, showDialogue, fadeT
 
   function update(dt) {
     const p = player.body.pos;
-    if (elapsed === null && player.body.onGround && Math.abs(p.y - LANDING.y) <= 0.04 &&
-        p.x >= LANDING.x1 && p.x <= LANDING.x2 && p.z >= LANDING.z1 && p.z <= LANDING.z2) {
+    const onLanding = Math.abs(p.y - LANDING.y) <= 0.04 &&
+      p.x >= LANDING.x1 && p.x <= LANDING.x2 && p.z >= LANDING.z1 && p.z <= LANDING.z2;
+    const onLowerFlight = p.y > 0.08 && p.y <= LANDING.y + 0.04 &&
+      p.x >= LOWER_FLIGHT.x1 && p.x <= LOWER_FLIGHT.x2 && p.z >= LOWER_FLIGHT.z1 && p.z <= LOWER_FLIGHT.z2;
+    if (elapsed === null && player.body.onGround && (onLanding || onLowerFlight)) {
       elapsed = 0;
       area.animateHelper('stumble');
       fadeText('哎呀我靠 扫把全倒了');
@@ -197,6 +206,7 @@ export function createDuty({ area, player, world, inventory, showDialogue, fadeT
       syncBrooms();
     }
 
+    if (learnedDisguise && p.y < 2.1 && (p.x < TEACHER_VIEW.x1 || p.z > TEACHER_VIEW.z2)) leftDutyArea = true;
     if (isHidden()) return;
     if (teacherState === 1 && teacherSeesPlayer(p)) {
       startTeacherTalk();
@@ -218,8 +228,15 @@ export function createDuty({ area, player, world, inventory, showDialogue, fadeT
       area.update(dt);
       syncHeldBroom();
     },
+    get objective() {
+      if (leftDutyArea) return '打开地图去找张三打听一点情报吧';
+      if (learnedDisguise) return '手上拿着扫把再出去吧';
+      if (elapsed !== null && !studentTalked) return '要不要帮值日生扶一下扫把';
+      return '';
+    },
+    get leftAreaWithIntel() { return leftDutyArea; },
     snapshot() {
-      return { elapsed, nextLift, lifted: [...lifted], helped, taken, studentTalked, teacherState, studentsNoticed };
+      return { elapsed, nextLift, lifted: [...lifted], helped, taken, studentTalked, learnedDisguise, leftDutyArea, teacherState, studentsNoticed };
     },
     restore(state) {
       dialogueVersion++;
@@ -229,6 +246,8 @@ export function createDuty({ area, player, world, inventory, showDialogue, fadeT
       helped = state?.helped ?? false;
       taken = state?.taken ?? -1;
       studentTalked = state?.studentTalked ?? false;
+      learnedDisguise = state?.learnedDisguise ?? false;
+      leftDutyArea = state?.leftDutyArea ?? false;
       teacherState = state?.teacherState ?? 1;
       studentsNoticed = state?.studentsNoticed ?? false;
       lifting = -1;

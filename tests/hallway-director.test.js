@@ -11,6 +11,51 @@ const MOUSE_SENSITIVITY = 0.0023;
 const CLASSROOM_YAW = -Math.PI / 2;
 const OPTIONS = { search: '?test', seed: 42 };
 
+test('Escape closes the map without pausing gameplay', () => {
+  const game = createHeadlessGame(OPTIONS);
+  game.press('KeyM');
+  assert.equal(game.document.getElementById('map-overlay').classList.contains('open'), true);
+  game.press('Escape');
+  assert.equal(game.document.getElementById('map-overlay').classList.contains('open'), false);
+  assert.equal(game.document.getElementById('pause-menu').classList.contains('open'), false);
+});
+
+test('the lower east stair flight triggers the broom event', () => {
+  const game = createHeadlessGame({ ...OPTIONS, search: '?test&x=27.5&y=1.2&z=-1' });
+  const state = game.step(0.4);
+  assert.ok(state.player.position[1] > 0 && state.player.position[1] < 2);
+  assert.equal(state.route.objective, '要不要帮值日生扶一下扫把');
+});
+
+test('the sports field and shop checkpoint rings activate at floor level', () => {
+  const game = createHeadlessGame({ ...OPTIONS, search: '?test&x=61.62&y=1.37&z=50.78' });
+  assert.equal(game.step(1).route.checkpoint, '张三旁');
+  game.teleport(-55.63, 0.60, 52.89);
+  assert.equal(game.step(1).route.checkpoint, '小卖部门口');
+  const saved = game.getCheckpoint();
+  assert.deepEqual(saved.visitedCheckpoints, ['zhangsan', 'shop']);
+  const restored = createHeadlessGame({ ...OPTIONS, resumeCheckpoint: saved });
+  restored.teleport(61.62, 1.37, 50.78);
+  assert.equal(restored.step(1).route.checkpoint, '小卖部门口');
+});
+
+test('finishing Zhang San’s cola request saves the updated dialogue stage', () => {
+  const game = createHeadlessGame(OPTIONS);
+  reachActiveHallway(game);
+  game.teleport(60.8, 0.09, 52.7);
+  game.step(FRAME);
+  game.press('KeyF');
+  assert.equal(game.step(FRAME).dialogue?.speaker, '张三');
+  game.choose(0);
+  assert.equal(game.getCheckpoint().checkpointId, 'classroom-rear');
+  game.choose(0);
+  const saved = game.getCheckpoint();
+  assert.equal(saved.checkpointId, 'zhangsan');
+  assert.equal(saved.levelFour.zhangsan.stage, 'cola');
+  const restored = createHeadlessGame({ ...OPTIONS, resumeCheckpoint: saved });
+  assert.equal(restored.step(FRAME).route.objective, '去小卖部弄瓶可乐吧');
+});
+
 function turn(game, yaw, pitch = 0, movement = {}) {
   const player = game.getState().player;
   return game.step(FRAME, {

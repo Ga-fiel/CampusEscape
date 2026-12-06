@@ -198,6 +198,27 @@ export function createBuilder(scene, world) {
       const base = y + Math.max(0, i - STAIR_SHELL) * rise;
       collider(bx, base, bz, dx ? run + 0.004 : width, y + top - base, dz ? run + 0.004 : width, o);
     }
+    if (o.handrailSide && steps > 1) {
+      const inset = o.handrailSide * (width / 2 - 0.06);
+      const first = new THREE.Vector3(x + dx * run / 2 - dz * inset, y + rise, z + dz * run / 2 + dx * inset);
+      const slope = new THREE.Vector3(dx * run, rise, dz * run);
+      const last = first.clone().addScaledVector(slope, steps - 1);
+      const center = first.clone().lerp(last, 0.5);
+      const rotation = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), slope.normalize());
+      const topHeight = 0.95;
+      for (const [height, radius, ink] of [[topHeight, 0.045, INK.RED], [0.59, 0.013, INK.BLACK], [0.34, 0.013, INK.BLACK]]) {
+        const tube = new THREE.CylinderGeometry(radius, radius, first.distanceTo(last) + 0.06, 8);
+        tube.applyQuaternion(rotation);
+        tube.translate(center.x, center.y + height, center.z);
+        addGeo(tube, ink, true);
+      }
+      const intervals = Math.max(1, Math.ceil((steps - 1) / 4));
+      for (let i = 0; i <= intervals; i++) {
+        const t = Math.round(i * (steps - 1) / intervals) / (steps - 1);
+        const p = first.clone().lerp(last, t);
+        cyl(p.x, p.y, p.z, 0.031, topHeight, { noCollide: true, ink: INK.BLACK, fill: true, seg: 8 });
+      }
+    }
     registerStair(x, y, z, dx, dz, steps, run, rise);
     return { x: x + dx * steps * run, z: z + dz * steps * run, y: y + steps * rise };
   }

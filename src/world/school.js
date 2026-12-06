@@ -316,9 +316,9 @@ export function buildSchool(scene, world, random = Math.random) {
       // 侧板是从地面一路堆到该级高度的薄片，本来用来拼侧面的锯齿轮廓，
       // 但在楼梯间里它变成一整面挡在踏步旁边的板子（用户截图要求撤掉）。
       // 撤掉之后只剩悬空的踏板 + 踢面，从下面/侧面看就是干净的锯齿。
-      stairs(sx1 + half / 2, y0, HZ, '-z', FLIGHT, half - 0.12, { run: RUN, rise: RISE, side: 0 });
+      stairs(sx1 + half / 2, y0, HZ, '-z', FLIGHT, half - 0.12, { run: RUN, rise: RISE, side: 0, handrailSide: 1 });
       slab(sx1, LAND.z1, sx2, LAND.z2, y0 + FH / 2, 0.26);
-      stairs(sx2 - half / 2, y0 + FH / 2, LAND.z2, '+z', FLIGHT, half - 0.12, { run: RUN, rise: RISE, side: 0 });
+      stairs(sx2 - half / 2, y0 + FH / 2, LAND.z2, '+z', FLIGHT, half - 0.12, { run: RUN, rise: RISE, side: 0, handrailSide: 1 });
       rail(sx1, LAND.z1, sx2, LAND.z1, y0 + FH / 2, { ink: INK.BLACK });
     }
   }
@@ -471,6 +471,24 @@ export function buildSchool(scene, world, random = Math.random) {
         for (const w of winSpans) winFrame((w[0] + w[1]) / 2, y + 1.15, 1.45, 0.24, w[1] - w[0], 'x');
       } else {
         box(r.door, y + 2.24, 0.0, 1.5, 0.1, 0.12, { noCollide: true, ink: INK.BLACK });  // 门帘杆
+        const sign = new THREE.Group();
+        sign.name = 'WC';
+        sign.position.set(r.door - 1, y + 2.16, 0.22);
+        const plate = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.32, 0.045),
+          makeInkMaterial({ ink: INK.BLUE, shadeBias: 1 }));
+        sign.add(plate);
+        const letters = [
+          [[-0.23, 0.095], [-0.185, 0.095], [-0.16, -0.035], [-0.123, 0.095], [-0.083, 0.095],
+            [-0.046, -0.035], [-0.021, 0.095], [0.024, 0.095], [-0.02, -0.095], [-0.065, -0.095],
+            [-0.103, 0.025], [-0.141, -0.095], [-0.186, -0.095]],
+          [[0.218, 0.095], [0.218, 0.055], [0.112, 0.055], [0.09, 0.034], [0.09, -0.034],
+            [0.112, -0.055], [0.218, -0.055], [0.218, -0.095], [0.095, -0.095], [0.048, -0.05],
+            [0.048, 0.05], [0.095, 0.095]],
+        ].map(points => new THREE.Shape(points.map(([x, yy]) => new THREE.Vector2(x, yy))));
+        const text = new THREE.Mesh(new THREE.ShapeGeometry(letters), makeInkMaterial({ ink: INK.BLUE, fill: true }));
+        text.position.z = 0.026;
+        sign.add(text);
+        scene.add(sign);
       }
     }
     for (const wx of walls) wallZ(Z0, 0, wx, y, FH, 0.35);
@@ -982,11 +1000,26 @@ export function buildSchool(scene, world, random = Math.random) {
       { x: 26.6, z: 20.4, label: '靠窗那张办公桌的抽屉' },
       { x: 17.4, z: 15.6, label: '靠门那张办公桌的抽屉' },
     ];
+    const arrowShape = new THREE.Shape([
+      new THREE.Vector2(0, -0.31), new THREE.Vector2(0.3, 0.025), new THREE.Vector2(0.115, 0.025),
+      new THREE.Vector2(0.115, 0.29), new THREE.Vector2(-0.115, 0.29),
+      new THREE.Vector2(-0.115, 0.025), new THREE.Vector2(-0.3, 0.025),
+    ]);
+    const arrowGeometry = new THREE.ExtrudeGeometry(arrowShape, {
+      depth: 0.12, bevelThickness: 0.018, bevelSize: 0.018, bevelSegments: 1,
+    });
+    arrowGeometry.translate(0, 0, -0.06);
+    const arrowMaterial = makeInkMaterial({ ink: INK.ORANGE, fill: true });
     for (const [index, spot] of deskSearchSpots.entries()) {
       // 抽屉拉手：桌沿下一条黑边，让玩家看得出"这里能翻"。
       // 必须 dynamic：交互点要有真实 mesh（updateTarget 会对每个交互物的
       // mesh 做 raycast 和高亮，mesh 为 undefined 会直接抛错）。
       const handle = box(spot.x, y + 0.58, spot.z, 0.06, 0.12, 0.5, { dynamic: true, noCollide: true, ink: INK.BLACK });
+      const searchArrow = new THREE.Mesh(arrowGeometry, arrowMaterial);
+      searchArrow.name = `office-desk-arrow-${index}`;
+      searchArrow.position.set(spot.x, y + 1.95, spot.z);
+      searchArrow.visible = false;
+      scene.add(searchArrow);
       interactables.push({
         id: `office-desk-${index}`,
         type: 'deskSearch',
@@ -994,6 +1027,7 @@ export function buildSchool(scene, world, random = Math.random) {
         floor: 2,
         spot: new THREE.Vector3(spot.x, y, spot.z),
         mesh: handle.mesh,
+        searchArrow,
         isNearby(player) {
           const p = player.body.pos;
           return Math.abs(p.y - y) < 1.2 && Math.hypot(p.x - spot.x, p.z - spot.z) < 1.6;

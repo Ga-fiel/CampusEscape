@@ -60,9 +60,8 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
   const opened = new Set();
   let pliersIndex = 0;
   let searchTarget = null;
-  let search = 0;
   const racketCount = new Map();
-  let rhythm = createSearchRhythm(random);
+  let rhythm = null;
   let cut = 0;
   let wireOpened = false;
   let holeEscaped = false;
@@ -344,29 +343,61 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
   }
 
   // ---- 可交互物件 ----
-  // 器材室 11 个容器，每个都是独立的可交互对象：走近按住 F 才翻得动，
-  // 进度按容器分开记（走开就清零），翻完一处可疑度涨 heat 点。
-  // 钳子藏在其中随机一处，翻错了只有一句"这里没有"。
   const spotInteractables = spots.map((spot, index) => ({
     id: `equipment-spot-${index}`,
     type: 'search',
     mesh: spot.mesh,
-    get label() {
-      if (opened.has(index)) return `${spot.label}翻过了`;
-      if (inventory.has('pliers')) return spot.label;
-      return `按住 F 翻找${spot.label}（约 ${spot.secs.toFixed(1)} 秒）`;
-    },
+    label: `翻找${spot.label}`,
     isNearby() {
       if (opened.has(index)) return false;
       const p = player.body.pos;
       return Math.abs(p.y - spot.y) < 1.5 && Math.hypot(p.x - spot.x, p.z - spot.z) < 2.25;
     },
     interact() {
-      if (opened.has(index)) return false;
-      notify(`站近${spot.label}，继续按住 F。翻完会涨可疑度，别让人看见。`);
-      return false;
+      if (searchTarget === index || !this.isNearby() || searchBlocked()) return false;
+      searchTarget = index;
+      rhythm = createSearchRhythm(random);
+      return true;
     },
   }));
+
+  function searchBlocked() {
+    return escaped || holeEscaped || player.hiddenIn || isHidden() || player.climbing || player.stunT > 0;
+  }
+
+  function cancelSearch() {
+    searchTarget = null;
+    rhythm = null;
+  }
+
+  function stopSearch() {
+    if (searchTarget === null) return;
+    const index = searchTarget;
+    const success = inDanger(rhythm);
+    cancelSearch();
+    if (searchBlocked() || !spotInteractables[index].isNearby()) return;
+
+    const spot = spots[index];
+    if (!success) {
+      const times = racketCount.get(index) || 0;
+      if (times < RACKET_MAX_PER_SPOT) racketCount.set(index, times + 1);
+      onRacket(spot.label, times < RACKET_MAX_PER_SPOT ? RACKET_HEAT : 0);
+      return;
+    }
+    if (index === pliersIndex && !inventory.has('pliers') && !inventory.add('pliers', '钳子')) {
+      notify('背包满了，腾出一格再来拿钳子。');
+      return;
+    }
+    opened.add(index);
+    spot.mesh.visible = false;
+    onHeat(spot.heat);
+    onNoise();
+    if (index === pliersIndex) {
+      notify(`在${spot.label}里找到钳子！去校园北墙，剪开狗洞的铁网。`);
+    } else {
+      notify(`${spot.label}里只有灰。钳子不在这一处。`);
+    }
+  }
 
   const wire = {
     id: 'backwall-wire', type: 'search', mesh: campus.holeWire.mesh,
@@ -488,54 +519,9 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
   }
 
   function update(dt, holding) {
-    // 器材室翻找：按住 F 累积到该容器自己的 secs 才出结果。
-    // 同时只翻一处（手只有一双）。
-    // 松手不清零 —— 现在松手是"必要操作"（黄区里必须松一次），
-    // 清零就等于让玩家永远翻不完。只有走开才丢进度。
-    const near = holding ? spotInteractables.find(item => item.isNearby()) : null;
-    const nearIndex = near ? spotInteractables.indexOf(near) : -1;
-    if (nearIndex >= 0 && !opened.has(nearIndex)) {
-      if (searchTarget !== nearIndex) {
-        searchTarget = nearIndex;
-        search = 0;
-        rhythm = createSearchRhythm(random);
-      }
-      search = Math.min(spots[nearIndex].secs, search + dt);
-      const progress = search / spots[nearIndex].secs;
-      if (advanceSearch(rhythm, { holding: true, progress }) === 'racket') {
-        // 一路按穿了黄区：东西撞响。这一处多记一点可疑度，但不丢进度 ——
-        // 玩家已经花时间翻到这儿了，清零等于"没完全成功"就永远搜不完，
-        // 那"多加一点"就成了空话。
-        const times = racketCount.get(nearIndex) || 0;
-        if (times < RACKET_MAX_PER_SPOT) racketCount.set(nearIndex, times + 1);
-        onRacket(spots[nearIndex].label, times < RACKET_MAX_PER_SPOT ? RACKET_HEAT : 0);
-      } else if (progress >= 1) {
-        opened.add(nearIndex);
-        spots[nearIndex].mesh.visible = false;
-        // 翻东西真的会留下痕迹：这一处的 heat 直接进全局可疑度。
-        onHeat(spots[nearIndex].heat);
-        onNoise();
-        if (nearIndex === pliersIndex) {
-          inventory.add('pliers', '钳子');
-          notify(`在${spots[nearIndex].label}里找到钳子！去校园北墙，剪开狗洞的铁网。`);
-        } else {
-          notify(`${spots[nearIndex].label}里只有灰。钳子不在这一处。`);
-        }
-        search = 0;
-        searchTarget = null;
-        rhythm = createSearchRhythm(random);
-      }
-    } else if (searchTarget !== null) {
-      // 松手（或走开）。松手这一帧是"已在黄区里松过手"的唯一记录时机。
-      const spot = spots[searchTarget];
-      const progress = spot ? Math.min(1, search / spot.secs) : 0;
-      advanceSearch(rhythm, { holding: false, progress });
-      // 人还站在跟前：保留进度，接着按就行；走开了才清零重来。
-      if (!spotInteractables[searchTarget].isNearby()) {
-        search = 0;
-        searchTarget = null;
-        rhythm = createSearchRhythm(random);
-      }
+    if (searchTarget !== null) {
+      if (searchBlocked() || !spotInteractables[searchTarget].isNearby()) cancelSearch();
+      else advanceSearch(rhythm, dt);
     }
 
     // 狗洞剪网（长按 F 累积）
@@ -584,24 +570,19 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
 
     const carried = !!carriedChair;
     const placed = chairAtWall();
-    const searching = searchTarget !== null && search > 0;
-    const spot = searching ? spots[searchTarget] : null;
-    const searchProgress = spot ? Math.min(1, search / spot.secs) : 0;
+    const searching = searchTarget !== null;
+    const spot = spots[searchTarget];
+    const searchProgress = rhythm?.progress ?? 0;
     const progress = searching ? searchProgress : cutting ? cut / CUT_SECONDS : placed ? 1 : carried ? 0.5 : 0;
 
     return {
       carried, placed, escaped,
-      searched: opened.size > 0, searching: !!searching,
+      searched: opened.size > 0, searching,
       openedSpots: opened.size, spotCount: spots.length,
-      // 屏幕中间下方那条进度条要用的两个字段：
-      // searchSpot = 当前正在翻的容器名（没在翻就是空串），
-      // searchProgress = 这一处的进度 0~1（按该容器自己的 secs 算）。
-      searchSpot: searching ? spot.label : '',
-      searchProgress: searching ? searchProgress : 0,
-      // 黄区信息交给 UI：起点/终点百分比 + 现在是不是正踩在黄区里还没松手。
-      searchDanger: rhythm.danger,
-      searchReleased: rhythm.released,
-      searchInDanger: searching ? inDanger(rhythm, searchProgress) : false,
+      searchSpot: spot?.label ?? '',
+      searchProgress,
+      searchDanger: rhythm?.danger ?? null,
+      searchInDanger: searching && inDanger(rhythm),
       cutting,
       cut: cut / CUT_SECONDS, wireOpened, holeEscaped,
       ...teacherState(),
@@ -646,9 +627,7 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
     rearGate.setOpen(false);
     nav.clearCache();
     previousPosition.copy(player.body.pos);
-    search = 0;
-    searchTarget = null;
-    rhythm = createSearchRhythm(random);
+    cancelSearch();
     opened.clear();
     for (const spot of spots) spot.mesh.visible = true;
     rollPliers();
@@ -687,6 +666,9 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
       for (const [index, count] of state.racketCount) racketCount.set(index, count);
       syncWire();
     },
+    get searching() { return searchTarget !== null; },
+    stopSearch,
+    cancelSearch,
     update,
     reset,
     goHome,

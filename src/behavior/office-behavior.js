@@ -1,6 +1,7 @@
 import * as THREE from '../../vendor/three/three.module.js';
 import { setOfficeTeacherPose, setTeacherLookAt } from '../actors/npc.js';
 import { createNpcNavigation } from '../actors/npc-navigation.js';
+import { createSearchRhythm, advance as advanceSearch, inDanger, SEARCH_SWEEP_SECONDS } from './search-rhythm.js';
 
 export function createOfficeBehavior({ world, level, officeTeachers, player, camera, inventory, worldRandom,
   sound, notify, showDialogue, fadeText, addHeatAmount, hasMetZhangsan, isDeskBlocked, onDeskBump }) {
@@ -42,10 +43,8 @@ export function createOfficeBehavior({ world, level, officeTeachers, player, cam
   const slipDesk = deskSpots.length ? Math.floor(worldRandom() * deskSpots.length) : -1;
   const deskOpened = new Set();
   let deskTarget = null;
-  let deskProgress = 0;
-  let deskWindow = null;
-  let deskDirection = 1;
-  const DESK_SECONDS = 1.45;
+  let deskRhythm = null;
+  let deskArrowPhase = 0;
   // ---- 抽屉响了的三种结局（用户 m01584 第 4 条）----
   // officeDeskRacket  已经响过几次（0 = 没响过）
   // officeDeskRetry   靠卷子进来的，响一次还有一次机会
@@ -258,14 +257,11 @@ export function createOfficeBehavior({ world, level, officeTeachers, player, cam
     if (deskTarget === index) return;
     if (deskOpened.has(index)) { fadeText('这个抽屉已经翻过了。'); return; }
     deskTarget = index;
-    deskProgress = 0;
-    deskDirection = 1;
-    const start = 0.22 + worldRandom() * 0.44;
-    deskWindow = { start, end: start + 0.23 };
+    deskRhythm = createSearchRhythm(worldRandom);
   }
 
   function deskInWindow() {
-    return deskTarget !== null && deskProgress >= deskWindow.start && deskProgress <= deskWindow.end;
+    return deskTarget !== null && inDanger(deskRhythm);
   }
 
   function stopDeskSearch() {
@@ -366,16 +362,31 @@ export function createOfficeBehavior({ world, level, officeTeachers, player, cam
     }
   }
 
+  function updateDeskArrows(dt) {
+    deskArrowPhase = (deskArrowPhase + dt * 5.5) % (2 * Math.PI);
+    const canShow = !officeSealed && !officeEscort && !isDeskBlocked() &&
+      !player.climbing && !player.hiddenIn && !(player.stunT > 0) && deskTarget === null;
+    for (const [index, spot] of deskSpots.entries()) {
+      const arrow = spot.searchArrow;
+      if (!arrow) continue;
+      arrow.visible = canShow && !deskOpened.has(index) && spot.isNearby(player);
+      if (!arrow.visible) continue;
+      const bob = Math.sin(deskArrowPhase);
+      arrow.position.y = spot.spot.y + 1.95 + bob * 0.13;
+      arrow.rotation.y = Math.atan2(camera.position.x - arrow.position.x, camera.position.z - arrow.position.z);
+      arrow.scale.setScalar(1 + bob * 0.08);
+    }
+  }
+
   function updateDeskSearch(dt) {
+    updateDeskArrows(dt);
     if (deskTarget === null) return;
     if (isDeskBlocked() || officeEscort || officeSealed || player.climbing ||
         !deskSpots[deskTarget].isNearby(player)) {
       deskTarget = null;
       return;
     }
-    const next = deskProgress + deskDirection * dt / DESK_SECONDS;
-    if (next > 1 || next < 0) deskDirection *= -1;
-    deskProgress = next > 1 ? 2 - next : next < 0 ? -next : next;
+    advanceSearch(deskRhythm, dt);
   }
 
   // 玩家这一刻在办公室里制造了多大的"响声半径"（米）。
@@ -549,11 +560,22 @@ export function createOfficeBehavior({ world, level, officeTeachers, player, cam
   }
 
   function getCheckpointState() {
-    return { officeFailed, officeThoughtShown };
+    return { officeFailed, officeThoughtShown, officeSealed, deskOpened: [...deskOpened] };
   }
 
-  function restoreCheckpoint(checkpoint) {
-    ({ officeFailed, officeThoughtShown } = checkpoint);
+  function restoreCheckpoint({ officeFailed: failed = false, officeThoughtShown: thoughtShown = false,
+    officeSealed: sealed = false, deskOpened: opened = [] } = {}) {
+    officeFailed = failed;
+    officeThoughtShown = thoughtShown;
+    officeSealed = sealed === true;
+    if (officeSealed) officeDoor.setOpen(false);
+    officeDoor.locked = officeSealed;
+    deskOpened.clear();
+    if (Array.isArray(opened)) {
+      for (const index of opened) {
+        if (Number.isInteger(index) && index >= 0 && index < deskSpots.length) deskOpened.add(index);
+      }
+    }
   }
 
   function getState() {
@@ -563,9 +585,9 @@ export function createOfficeBehavior({ world, level, officeTeachers, player, cam
       visits: officeVisits, reentryPending: officeReentryPending, slipGiven: officeSlipGiven,
       bookBumps: officeBookBumps, complained: officeComplained, grace: officeGrace,
       deskRacket: officeDeskRacket, deskRetry: officeDeskRetry,
-      deskTarget: deskTarget === null ? -1 : deskTarget, deskProgress,
-      deskDanger: deskWindow, deskInDanger: deskInWindow(),
-      deskOpened: [...deskOpened], slipDesk, deskSeconds: DESK_SECONDS
+      deskTarget: deskTarget === null ? -1 : deskTarget, deskProgress: deskRhythm?.progress ?? 0,
+      deskDanger: deskRhythm?.danger ?? null, deskInDanger: deskInWindow(),
+      deskOpened: [...deskOpened], slipDesk, deskSeconds: SEARCH_SWEEP_SECONDS
     };
   }
 
@@ -576,8 +598,8 @@ export function createOfficeBehavior({ world, level, officeTeachers, player, cam
     get seen() { return officeSeen; },
     get attention() { return officeAttention; },
     get deskSearching() { return deskTarget !== null; },
-    get deskProgress() { return deskProgress; },
-    get deskWindow() { return deskWindow; },
+    get deskProgress() { return deskRhythm?.progress ?? 0; },
+    get deskWindow() { return deskRhythm?.danger ?? null; },
     updateOffice, updateOfficeEscort, startDeskSearch, stopDeskSearch, updateDeskSearch,
     getLockedDoorTarget, resetAfterCapture, getCheckpointState, restoreCheckpoint, getState,
   };

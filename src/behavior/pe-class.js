@@ -10,7 +10,10 @@ const SIGNED_SLIP = 'leave-slip';
 const SIGN_FADE = '好了，出门的时候自然点，别自己先露怯。';
 const STAGES = new Set([
   'intro', 'offer', 'cola', 'routes', 'return', 'sign', 'wall', 'wall-details',
-  'office-failed', 'wall-or-hole', 'wall-answer', 'hole-answer', 'keep-slip',
+  'hole-answer', 'keep-slip',
+]);
+const LEGACY_STAGES = new Map([
+  ['office-failed', 'wall'], ['wall-or-hole', 'wall'], ['wall-answer', 'wall-details'],
 ]);
 
 function studentSpots() {
@@ -37,6 +40,7 @@ export function createPeClass({
   onMapIntel = () => {},
   onFade = notify,
   onHelpRearWall = () => {},
+  onConversationFinished = () => {},
 }) {
   const { students, friendIndex } = peClass;
   const friend = students[friendIndex];
@@ -60,10 +64,13 @@ export function createPeClass({
   const canSign = () => inventory.has(BLANK_SLIP) && !hasSignedSlip();
   const option = (text, onSelect, props) => ({ text, onSelect, ...props });
   const advance = next => () => { stage = next; present(); };
-  const finish = next => () => { stage = next; };
+  const finish = (next, complete) => () => {
+    stage = next;
+    complete?.();
+    onConversationFinished();
+  };
 
   function signSlip() {
-    stage = 'return';
     if (!canSign()) return;
     // 原地换背包里的那一格，保留当前选中物品，也允许满背包时签字。
     if (inventory.getState && inventory.select && inventory.replaceSelected) {
@@ -82,33 +89,31 @@ export function createPeClass({
     }
   }
 
-  function acceptRoute({ showHole = false, help = true } = {}) {
-    stage = 'return';
-    routeChoice = help ? 'wall' : 'hole';
+  function acceptRoute(route, showMapFade = false) {
+    routeChoice = route;
+    const showHole = route === 'hole';
     const changed = !rearWall || (showHole && !dogHole);
     rearWall = true;
     dogHole ||= showHole;
-    if (changed) {
-      onMapIntel({ rearWall, dogHole });
-      onFade('地图已更新');
-    }
-    if (help) onHelpRearWall();
+    if (changed) onMapIntel({ rearWall, dogHole });
+    if (showMapFade) onFade('地图已更新');
+    if (!showHole) onHelpRearWall();
   }
 
-  function routeMenu(returning = false) {
+  function routeMenu() {
     const options = [];
-    const blank = canSign();
-    if (blank) options.push(option(returning ? '我拿到条了' : '条子我拿到了，帮我签一下。', advance('sign')));
-    if (!blank) {
+    if (canSign()) {
+      options.push(option('条子我拿到了，帮我签一下。', advance('sign')));
+      options.push(option('正门太惹眼，我还是想看看后墙。', advance('keep-slip')));
+    } else {
       const text = hasSignedSlip()
         ? '先等等，我还想问问后墙。'
-        : returning ? '我还想问问后墙。' : '我没拿到请假条，还有别的办法吗？';
+        : '我没拿到请假条，还有别的办法吗？';
       options.push(option(text, advance('wall')));
     }
-    if (getOfficeFailed()) options.push(option('我被赶出来了，应该是拿不到请假条了。', advance('office-failed')));
-    if (blank) options.push(option('正门太惹眼，我还是想看看后墙。', advance('keep-slip')));
-    if (returning || hasSignedSlip()) options.push(option('没事', finish('return')));
-    return { text: returning ? '咋了？' : '那么你想让我怎么帮你啊？', options };
+    if (getOfficeFailed()) options.push(option('我被赶出来了，应该是拿不到请假条了。', advance('wall')));
+    if (hasSignedSlip()) options.push(option('没事', finish('return')));
+    return { text: '那么你想让我怎么帮你啊？', options };
   }
 
   function dialogueForStage() {
@@ -130,44 +135,33 @@ export function createPeClass({
           option('没呢，马上。', finish('cola')),
         ],
       };
-      case 'sign': return canSign() ? { text: '行。', options: [option('收好请假条', signSlip)] } : routeMenu();
-      case 'return': return routeMenu(true);
-      case 'wall': return {
-        text: '正门没条子不好走。食堂西边的后墙有道铁门，旁边岗亭坐着个老师。你得先想办法引开他。',
+      case 'sign': return { text: '行', options: [option('收好请假条', finish('return', signSlip))] };
+      case 'return': return {
+        text: '咋了',
         options: [
-          option('行，那具体怎么办？', advance('wall-details')),
-          option('算了，我还是去办公室试一下拿条子吧。', () => {
-            stage = 'return';
-            routeChoice = 'office';
-          }),
+          option('我拿到条了', advance('sign'), { disabled: !canSign(), hint: '需要未签字请假条' }),
+          option('没事', finish('return')),
+        ],
+      };
+      case 'wall': return {
+        text: '正门没条子不好走的。后墙倒是可以试试，但是之前有人在那被抓了现在那边有老师巡查而且墙比较高不会很好爬你要想去可以试试，但是也可以试试爬狗洞这个不太好说。',
+        options: [
+          option('后墙是什么情况', advance('wall-details')),
+          option('狗洞是什么情况', advance('hole-answer')),
+          option('算了我还是去办公室试一下拿条子吧', finish('return', () => { routeChoice = 'office'; })),
         ],
       };
       case 'wall-details': return {
-        text: '往远处扔点东西，等老师过去查看，就趁机开铁门。旁边还有一截墙，找把椅子垫脚也能翻过去。',
-        options: [option('明白了', () => acceptRoute())],
-      };
-      case 'office-failed': return {
-        text: '被赶出来了？那张条子现在估计不好拿了。要么等这阵过去，要么就别盯正门了，去后墙试试。',
-        options: [option('后墙在哪？', advance('wall-or-hole'))],
-      };
-      case 'wall-or-hole': return {
-        text: '食堂西边能开铁门，也能垫脚翻墙。那边有老师守着。还有个办法，爬北墙的狗洞出去，你怎么选？',
-        options: [
-          option('还是翻墙吧，爬狗洞有点跌份了。', advance('wall-answer')),
-          option('爬，爬的就是狗洞。狗洞在哪，怎么爬啊？', advance('hole-answer')),
-        ],
-      };
-      case 'wall-answer': return {
-        text: '……好的。你到时候找点东西垫脚，别被抓了。',
-        options: [option('明白了', () => acceptRoute({ showHole: true }))],
+        text: '我不太清楚现在，你要去那个地方看看，找个东西踮脚，椅子啊什么的都行，然后避开老师就好',
+        options: [option('明白了', finish('return', () => acceptRoute('wall')))],
       };
       case 'hole-answer': return {
-        text: '洞在食堂北面，之前被学校封了。你可以去运动场南面的器材室找合适的工具打开它。狗洞那边没有老师，弄开就能钻过去。',
-        options: [option('明白了', () => acceptRoute({ showHole: true, help: false }))],
+        text: '那个洞没开开，之前被学校补上了，在食堂北面，你看看能不能在运动场南面的器材室找合适的东西给他打开，狗洞那边没有老师，翘起来还是比较安全的',
+        options: [option('明白了', finish('return', () => acceptRoute('hole', true)))],
       };
       case 'keep-slip': return {
         text: '也行，条子你先留着。去食堂西边，用响动引开守铁门的老师。',
-        options: [option('明白了', () => acceptRoute())],
+        options: [option('明白了', finish('return', () => acceptRoute('wall', !rearWall)))],
       };
       default: return routeMenu();
     }
@@ -253,7 +247,9 @@ export function createPeClass({
 
   function restore(saved) {
     signed = saved?.signed === true || inventory.has(SIGNED_SLIP);
-    stage = STAGES.has(saved?.stage) ? saved.stage : signed ? 'routes' : 'intro';
+    const savedStage = LEGACY_STAGES.get(saved?.stage) ?? saved?.stage;
+    stage = STAGES.has(savedStage) ? savedStage : signed ? 'routes' : 'intro';
+    if (stage === 'sign' && !canSign()) stage = 'return';
     met = saved?.met === true;
     seen = met || saved?.seen === true;
     dogHole = saved?.dogHole === true;
