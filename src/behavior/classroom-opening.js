@@ -12,7 +12,8 @@ const HALLWAY_THROW_DISTANCE = 7;
 const CONFIRM_TIME = 0.55;
 const FRIEND_SPEED = 2.15;
 const MAX_THROW_DISTANCE = 10;
-const CHALK_FAILURE = '被斩杀了…';
+const CHALK_FAILURE = '擅自下座位被老师逮到了';
+const REAR_DOOR_FAILURE = '开门的声音太大了，被老师注意到了。想个办法把门开开';
 
 const yawToward = (from, to) => Math.atan2(from.x - to.x, from.z - to.z);
 const angleDelta = (from, to) => Math.atan2(Math.sin(to - from), Math.cos(to - from));
@@ -187,7 +188,7 @@ export function createClassroomOpening({
     } else if (!contact && trajectory.hit && friendAvailable()) {
       recruitFriend();
     } else if (friendAvailable()) {
-      notify?.('没丢中，蹲着直接下座位去和他说吧');
+      onFade?.('哎 没丢中 ，直接蹲下过去找他吧');
     }
   }
 
@@ -305,7 +306,7 @@ export function createClassroomOpening({
         chalk.visible = false;
         setTeacherPointing(teacher, false);
         outcome = 'failed';
-        onFail?.(CHALK_FAILURE);
+        onFail?.(failCause === 'rear-door' ? REAR_DOOR_FAILURE : CHALK_FAILURE);
       }
       return;
     }
@@ -363,7 +364,7 @@ export function createClassroomOpening({
       rearAuthorized = true;
       rearDoor.animateOpen();
       onFriendDoor?.();
-      notify?.('朋友在开后门。趁老师还在看朋友，快出去。');
+      onFade?.('大门发出了吱吱嘎嘎的大动静，引得老师有点不满，乘机溜出去吧');
     }
     if (friendWaypoint === friendPath.length) {
       friendPhase = 'left';

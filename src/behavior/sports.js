@@ -310,6 +310,7 @@ export function createSports({ scene, camera, world, player, campus, document })
   updatePresentation();
   return {
     interactables,
+    get holdingBall() { return held || footballHeld; },
     action() {
       updatePresentation();
       camera.getWorldPosition(eye);

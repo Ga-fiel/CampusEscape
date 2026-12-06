@@ -3,8 +3,8 @@ import test from 'node:test';
 import { createHeadlessGame } from '../src/app/headless.js';
 
 // 第二关「走廊躲避教导主任」端到端测试。
-// 覆盖：逃出后门 → 踩存档圈激活主任 → 主任追捕 → 拦截三阶段盘问 → 纸团转移 →
-//       西侧单面门 → 完成条件（东侧/厕所/下楼）。
+// 覆盖：逃出后门、走廊存档、三阶段盘问、厕所监督及越界抓捕、纸团转移、
+//       西侧单面门和走廊完成条件。
 
 const FRAME = 0.05;
 const MOUSE_SENSITIVITY = 0.0023;
@@ -93,50 +93,100 @@ test('the toilet excuse starts supervision and advances the next questioning to 
   assert.equal(game.document.getElementById('center-fade').textContent, '主任：赶紧去，别耽误上课');
 });
 
-function reachSupervision(game) {
+function reachFirstQuestion(game) {
   let state = reachActiveHallway(game);
-  for (let i = 0; i < 1000 && !state.dialogue; i++) state = game.step(FRAME);
+  for (let frame = 0; frame < 1000 && !state.dialogue; frame++) {
+    state = game.step(FRAME);
+    assert.ok(!['suspicious', 'alerting', 'chasing', 'searching'].includes(state.director.mode));
+  }
   assert.equal(state.dialogue?.text, '你在这干嘛');
   assert.deepEqual(state.dialogue.options, ['我想去上厕所', '嘻嘻']);
-  return choose(game, state, '我想去上厕所');
+  const { x, z } = state.director.director;
+  const [px, , pz] = state.player.position;
+  assert.ok(Math.hypot(px - x, pz - z) > 1, 'The first question starts before the director catches up');
+  return state;
 }
 
-test('supervision survives a detour and only escalates past x = 21.40', () => {
-  const game = createHeadlessGame(OPTIONS);
-  let state = reachSupervision(game);
-  state = game.step(3);
-  assert.equal(state.dialogue, null);
-  assert.equal(state.director.toiletSupervising, true);
-  // 走廊东端判定线之前随便走，主任都只是看着。
-  game.teleport(20, 8, 2.18, 0);
-  state = game.step(0.1);
-  assert.equal(state.director.toiletSupervising, true);
-  // 越过 x = 21.40 立刻转追捕，不再要求跑到 24 米外的楼梯口。
-  game.teleport(21.5, 8, 2.18, 0);
-  state = game.step(0.1);
-  assert.equal(state.director.toiletSupervisionPursuit, true);
+function reachSupervision(game) {
+  return choose(game, reachFirstQuestion(game), '我想去上厕所');
+}
+
+function enterToilet(game) {
+  game.teleport(20, 8, 1, 0);
+  game.step(1.4, { forward: true });
+  const state = game.step(FRAME, { forward: false });
+  assert.ok(state.player.position[2] < -2.2);
   assert.equal(state.director.toiletSupervising, false);
-  assert.equal(game.document.getElementById('speech-say').textContent, '诶诶！不是去厕所你去哪里你？');
-  const { x, y, z } = state.director.director;
-  game.teleport(x + 0.5, y, z, 0);
-  state = game.step(0.1);
+  assert.equal(state.director.toiletSupervisionPursuit, false);
+  return state;
+}
+
+for (const { axis, boundary, beyond } of [
+  { axis: 'x = 25', boundary: [25, 2.18], beyond: [25.1, 2.18] },
+  { axis: 'z = 3.5', boundary: [23, 3.5], beyond: [23, 3.6] },
+]) {
+  test(`supervision escalates past ${axis} and capture opens a separate ending`, () => {
+    const game = createHeadlessGame(OPTIONS);
+    reachSupervision(game);
+    let state = game.step(3);
+    assert.equal(state.dialogue, null);
+    assert.equal(state.director.toiletSupervising, true);
+
+    // 二楼走廊有护栏，取护栏内侧的东楼梯出口验证楼层限制。
+    game.teleport(25.1, 4, 2.18, 0);
+    state = game.step(FRAME);
+    assert.equal(state.dialogue, null);
+    assert.equal(state.director.toiletSupervising, true);
+    assert.equal(state.director.toiletSupervisionPursuit, false);
+
+    game.teleport(boundary[0], 8, boundary[1], 0);
+    state = game.step(FRAME);
+    assert.equal(state.dialogue, null);
+    assert.equal(state.director.toiletSupervising, true);
+    assert.equal(state.director.toiletSupervisionPursuit, false);
+
+    game.teleport(beyond[0], 8, beyond[1], 0);
+    state = game.step(FRAME);
+    assert.equal(state.dialogue, null);
+    assert.equal(state.director.mode, 'chasing');
+    assert.equal(state.director.toiletSupervisionPursuit, true);
+    assert.equal(state.director.toiletSupervising, false);
+    assert.equal(game.document.getElementById('speech-say').textContent, '诶诶！不是去厕所你去哪里你？');
+
+    const { x, y, z } = state.director.director;
+    game.teleport(x + 0.5, y, z, 0);
+    state = game.step(FRAME);
+    assert.equal(state.dialogue?.text, '你往哪里跑？不是上厕所吗');
+    assert.deepEqual(state.dialogue.options, ['欸嘿被发现了']);
+    assert.equal(state.ended, null);
+    choose(game, state, '欸嘿被发现了');
+    assert.equal(game.step(FRAME).ended, '被主任识破要逃走了');
+  });
+}
+
+function reachSecondQuestion(game) {
+  reachSupervision(game);
+  let state = enterToilet(game);
+  for (let frame = 0; frame < 300 && !state.dialogue; frame++) {
+    const { x, y, z, rotationY } = state.director.director;
+    game.teleport(x - Math.sin(rotationY) * 0.6, y, z - Math.cos(rotationY) * 0.6, 0);
+    state = game.step(FRAME);
+  }
   assert.equal(state.dialogue?.text, '你在这干嘛，不是上厕所吗？');
   assert.deepEqual(state.dialogue.options, ['没拿纸', '嘻嘻']);
-  choose(game, state, '嘻嘻');
+  return state;
+}
+
+test('choosing 嘻嘻 in the second stage after visiting the toilet ends the run', () => {
+  const game = createHeadlessGame(OPTIONS);
+  choose(game, reachSecondQuestion(game), '嘻嘻');
   assert.equal(game.step(FRAME).ended, '嘻嘻');
 });
 
 for (const escape of ['溜了', '跑！', '嘻嘻']) {
   test(`stage three opens after five seconds and resolves ${escape}`, () => {
     const game = createHeadlessGame(OPTIONS);
-    reachSupervision(game);
-    game.teleport(21.5, 8, 2.18, 0);
-    let state = game.step(0.1);
-    const { x, y, z } = state.director.director;
-    game.teleport(x + 0.5, y, z, 0);
-    state = game.step(0.1);
-    assert.equal(state.dialogue?.text, '你在这干嘛，不是上厕所吗？');
-    state = choose(game, state, '没拿纸');
+    let state = choose(game, reachSecondQuestion(game), '没拿纸');
     assert.equal(state.dialogue, null);
     assert.equal(state.director.toiletSupervisionPursuit, false);
     assert.equal(state.director.interrogationStage, 3);
@@ -170,29 +220,16 @@ for (const escape of ['溜了', '跑！', '嘻嘻']) {
 test('entering the toilet ends supervision before a later stair visit', () => {
   const game = createHeadlessGame(OPTIONS);
   reachSupervision(game);
-  game.teleport(20, 8, -6, 0);
-  let state = game.step(0.1);
-  assert.equal(state.director.toiletSupervising, false);
+  enterToilet(game);
   game.teleport(25.48, 8, 2.18, 0);
-  state = game.step(0.1);
+  const state = game.step(0.1);
   assert.equal(state.director.toiletSupervisionPursuit, false);
 });
 
 test('choosing 嘻嘻 in the first stage ends the run', () => {
   const game = createHeadlessGame(OPTIONS);
-  let state = reachActiveHallway(game);
-  let choseXixi = false;
-  for (let i = 0; i < 6000 && !choseXixi && !state.ended; i++) {
-    state = game.step(FRAME, {});
-    if (state.dialogue && /你在这干嘛/.test(state.dialogue.text)) {
-      // stage1 始终带「嘻嘻」选项（见 hallwayQuestion），选它直接结束这一轮。
-      state = choose(game, state, '嘻嘻');
-      choseXixi = true;
-    }
-  }
-  assert.ok(choseXixi, '应在 stage1 选择嘻嘻');
-  state = game.step(FRAME);
-  assert.match(state.ended ?? '', /嘻嘻/);
+  choose(game, reachFirstQuestion(game), '嘻嘻');
+  assert.equal(game.step(FRAME).ended, '嘻嘻');
 });
 
 test('a thrown note distracts the director', () => {

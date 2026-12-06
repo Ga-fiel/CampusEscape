@@ -754,42 +754,6 @@ export function buildSchool(scene, world, random = Math.random) {
     box(23.0, y, -1.3, 3.4, 0.82, 0.6, { ink: INK.BLUE });
     // 拖把池
     box(24.6, y, -8.6, 0.9, 0.6, 0.9, { ink: INK.BLUE });
-
-    // ---- 存档点：每层厕所一个，进门右手边 ----
-    // 厕所门开在 x=20，玩家从走廊(z>0)往 -z 走进去，所以"进门右手边"是 +x 一侧。
-    // 靠东墙(x=26)摆一个立式储物柜：x=25.55 留出柜门开合的空隙，
-    // z=-4.2 在洗手台(z≈-1.3)和隔断(z=-11.2)之间那段开阔地上，
-    // 也不碰拖把池(x≈24.6, z≈-8.6)。
-    // 造型：橙色柜体 + 黑色柜门边框 + 门上一块蓝牌子（远处一眼能认出这是存档点），
-    // 柜前一只小凳子供玩家站着按 F。
-    // 柜体用 dynamic 是因为交互高亮（BoxHelper）需要一个真实 mesh。
-    const saveX = 25.55, saveZ = -4.2;
-    const saveLocker = box(saveX, y, saveZ, 0.52, 1.72, 0.86, { dynamic: true, ink: INK.ORANGE });
-    // 柜门（朝 -x，也就是朝屋里）：黑色边框 + 中间一块蓝牌
-    box(saveX - 0.27, y + 0.06, saveZ, 0.03, 1.6, 0.78, { ink: INK.BLACK, noCollide: true });
-    box(saveX - 0.29, y + 1.02, saveZ, 0.02, 0.44, 0.5, { ink: INK.BLUE, noCollide: true });
-    // 柜顶压条，让轮廓收干净
-    box(saveX, y + 1.72, saveZ, 0.56, 0.05, 0.9, { ink: INK.BLACK, noCollide: true });
-    // 柜脚
-    for (const dz of [-0.34, 0.34]) box(saveX, y, saveZ + dz, 0.44, 0.09, 0.08, { ink: INK.BLACK, noCollide: true });
-    // 门前的小凳子
-    box(saveX - 0.72, y, saveZ, 0.34, 0.4, 0.34, { ink: INK.ORANGE });
-    box(saveX - 0.72, y + 0.4, saveZ, 0.4, 0.05, 0.4, { ink: INK.BLACK, noCollide: true });
-    interactables.push({
-      id: `toilet-save-${f}`,
-      type: 'save',
-      label: `存档（${f + 1} 楼厕所）`,
-      mesh: saveLocker.mesh,
-      floor: f,
-      isNearby(player) {
-        const p = player.body.pos;
-        return Math.abs(p.y - y) < 1.0 && Math.hypot(p.x - saveX, p.z - saveZ) < 1.5;
-      },
-      // 真正的存档动作在 game.js 里（要写 savedCheckpoint），这里只报"被按了"。
-      interact() {
-        return true;
-      },
-    });
   }
 
   // ---------------- 3F 连廊 + 另一栋楼（老师办公室） ----------------
@@ -1050,10 +1014,6 @@ export function buildSchool(scene, world, random = Math.random) {
   // 这里只留一个空占位，game.js 用 level.gate 判断能不能开；真正的大门由 campus 提供。
   const gate = null;
 
-  // ---------------- 存档点（每层厕所门口内侧） ----------------
-  const saves = [];
-  for (let f = 0; f < FLOORS; f++) saves.push(new THREE.Vector3(20.0, f * FH + 0.05, -1.5));
-
   const level = finish();
 
   return {
@@ -1067,7 +1027,6 @@ export function buildSchool(scene, world, random = Math.random) {
     toiletBounds: { x1: TOI.x1, x2: TOI.x2, z1: TZ0, z2: -2.2 },
     students,
     desks,
-    saves,
     stairs: stairSpots,
     gate,
     hallwayGate,

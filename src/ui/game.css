@@ -7,7 +7,7 @@
   #crosshair { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
     color: #fff; font-size: 22px; text-shadow: 0 0 3px #000; pointer-events: none; }
   #interaction { position: fixed; left: 50%; top: calc(50% + 28px); transform: translateX(-50%);
-    color: #111; font-size: 15px; text-shadow: 0 1px 3px #fff; pointer-events: none; }
+    color: #111; font-size: 15px; text-shadow: 0 1px 3px #fff; pointer-events: none; white-space: pre-line; text-align: center; }
   #inventory { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
     display: flex; gap: 5px; padding: 6px; background: rgba(244,241,230,.88);
     border: 2px solid #1d2b6e; border-radius: 7px; pointer-events: none; }
@@ -58,6 +58,8 @@
   #suspicion-notice { max-width: min(100%, 22rem); padding: 8px 10px; border: 1px solid #ffa994;
     background: #4c1821; color: #fff7ed; white-space: pre-wrap; opacity: 0; }
   #suspicion-notice.bump-anim { animation: noticeFade 4s ease-out; }
+  #note-reminder { color: #7f2534; }
+  #note-reminder[hidden] { display: none; }
   @keyframes noticeFade { 0%, 100% { opacity: 0; } 4%, 85% { opacity: 1; } }
   /* 器材室翻找进度条：放在屏幕中间偏下，和物品栏错开。
      平时 opacity:0 完全不占视觉，翻东西时才淡入。 */
@@ -169,6 +171,13 @@
     padding: clamp(14px, 4vmin, 40px); color: var(--start-ink);
     background: radial-gradient(ellipse at center, rgba(245,240,221,.08) 35%, rgba(32,43,83,.28)); }
   #start.hide { display: none; }
+  #pause-menu { display: none; position: fixed; inset: 0; z-index: 29; overflow: auto; padding: 20px;
+    --start-ink: #22346b; --start-red: #a3323b; color: var(--start-ink); background: #1b254c66; }
+  #pause-menu.open { display: flex; }
+  #pause-title { font-size: clamp(26px, 6vmin, 40px); }
+  #pause-status { margin-top: 10px; line-height: 1.7; white-space: pre-line; }
+  #pause-resume { margin-top: 18px; border: 1px solid var(--start-ink); border-radius: 4px;
+    padding: 9px 22px; font: inherit; color: white; background: var(--start-ink); cursor: pointer; }
   body:has(#start:not(.hide)) :is(#coordinates, #top-hud, #crosshair, #inventory, #held-item, #interaction,
     #speech, #center-fade, #bump-text, #search) { visibility: hidden; }
   .start-notebook { position: relative; width: min(100%, 34rem); margin: auto;

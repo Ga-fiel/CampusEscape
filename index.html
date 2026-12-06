@@ -53,6 +53,7 @@
       <div id="notice-lab"><span>老师注意</span><span id="notice-num">0</span></div>
       <div id="notice-bar"><div id="notice-fill"></div></div>
     </div>
+    <div id="note-reminder" class="hud-panel" hidden>把字条丢给坐在后门边上的朋友</div>
     <div id="suspicion-notice" class="hud-panel" aria-live="polite" aria-atomic="true"></div>
   </div>
 </div>
@@ -104,6 +105,20 @@
   </div>
   <div id="map-hint">上北下南 · 金色三角形是你 · 按 M 关闭</div>
 </div>
+<section id="pause-menu" role="dialog" aria-modal="true" aria-labelledby="pause-title">
+  <div class="start-notebook">
+    <h1 id="pause-title">游戏暂停</h1>
+    <p id="pause-status"></p>
+    <div class="start-controls">
+      <h2>按键说明</h2>
+      <div class="start-controls-grid">
+        <ul><li><kbd>WASD</kbd> 移动</li><li><kbd>鼠标</kbd> 环顾</li><li><kbd>Shift</kbd> 跑步</li><li><kbd>C</kbd> 蹲下</li><li><kbd>空格</kbd> 跳跃</li></ul>
+        <ul><li><kbd>F</kbd> 互动 / 搜索</li><li><kbd>Q</kbd> 踢倒垃圾桶</li><li><kbd>G</kbd> 放下物品</li><li><kbd>M</kbd> 查看地图</li><li><kbd>1–8</kbd> 背包 / 对话选项</li><li><kbd>Esc</kbd> 暂停 / 继续</li></ul>
+      </div>
+    </div>
+    <button id="pause-resume" type="button">继续游戏</button>
+  </div>
+</section>
 <div id="held-item" aria-live="polite"></div>
 <div id="inventory" aria-label="物品栏">
   <div class="inventory-slot selected"><span class="number">1</span><span class="item"></span></div>
@@ -135,11 +150,12 @@
           <li><kbd>Shift</kbd> 跑步</li>
           <li><kbd>C</kbd> 蹲下</li>
           <li><kbd>空格</kbd> 跳跃</li>
-          <li><kbd>Esc</kbd> 释放鼠标</li>
+          <li><kbd>Esc</kbd> 暂停 / 继续</li>
         </ul>
         <ul>
           <li><kbd>F</kbd> 互动 / 搜索 / 翻墙</li>
           <li><kbd>G</kbd> 放下手持道具</li>
+          <li><kbd>Q</kbd> 踢倒垃圾桶</li>
           <li><kbd>M</kbd> 打开地图</li>
           <li><kbd>1–8</kbd> 选择背包栏位</li>
           <li><kbd>1–4</kbd> 选择对话选项</li>

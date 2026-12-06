@@ -175,7 +175,7 @@ test('trying the rear door before the friend helps ends with chalk and no checkp
 
   state = game.step(0.75);
   assert.equal(state.opening.outcome, 'failed');
-  assert.match(state.ended, /被斩杀了/);
+  assert.equal(state.ended, '开门的声音太大了，被老师注意到了。想个办法把门开开');
   assert.equal(game.getCheckpoint(), null);
   const buttons = game.document.getElementById('ending-options').children;
   assert.deepEqual(buttons.map(button => button.textContent), ['从头开始']);
@@ -209,7 +209,7 @@ test('walking through the initially open front door triggers defeat', () => {
 
   const defeated = game.step(0.75, { right: false });
   assert.equal(defeated.opening.outcome, 'failed');
-  assert.match(defeated.ended, /被斩杀了/);
+  assert.equal(defeated.ended, '擅自下座位被老师逮到了');
   assert.equal(game.getCheckpoint(), null);
 });
 
@@ -229,6 +229,6 @@ test('the teacher scans past the seated player but catches the standing player',
   state = game.step(3.4);
   assert.equal(state.opening.failCause, 'scan');
   assert.equal(state.opening.outcome, 'failed');
-  assert.match(state.ended, /被斩杀了/);
+  assert.equal(state.ended, '擅自下座位被老师逮到了');
   assert.equal(game.getCheckpoint(), null);
 });

@@ -3,6 +3,8 @@ import { InkRenderer, INK, makeInkMaterial } from '../presentation/render.js';
 import { World } from '../core/physics.js';
 import { buildSchool } from '../world/school.js';
 import { buildCampus } from '../world/campus.js';
+import { buildDutyArea } from '../world/duty-area.js';
+import { createDuty } from '../behavior/duty.js';
 import { Player } from '../core/player.js';
 import { buildTeacher, buildOfficeTeacher, buildDirector, buildGateGuard, buildSportsTeacher, buildCanteenLady, buildPeClass } from '../actors/npc.js';
 import { createInventory } from '../core/inventory.js';
@@ -16,7 +18,6 @@ import { beginNavigationFrame } from '../actors/npc-navigation.js';
 import { createSports } from '../behavior/sports.js';
 import { createSportsTeacher } from '../behavior/sports-teacher.js';
 import { createPeClass } from '../behavior/pe-class.js';
-import { createCanteenLady } from '../behavior/canteen-lady.js';
 import { createBackwallRoute } from '../behavior/backwall-route.js';
 import { createSound } from '../presentation/sound.js';
 import { createMap } from '../ui/map.js';
@@ -76,9 +77,7 @@ export function createGame({ document, window, location, performance, requestAni
   // 体育老师：固定站在操场西侧入口，位置由 sports-teacher.js 自己摆。
   const sportsTeacher = buildSportsTeacher(R.scene, { position: new THREE.Vector3(60.0, 0.06, 29.0), rotationY: Math.PI / 2 });
   namedPeople.push({ id: 'sports-teacher', type: 'person', label: '体育老师', mesh: sportsTeacher });
-  // 食堂阿姨：一楼大厅取餐口前那条通道，位置由 canteen-lady.js 自己摆。
-  const canteenLady = buildCanteenLady(R.scene, { position: new THREE.Vector3(-52.5, 0.03, 9.6), rotationY: Math.PI });
-  namedPeople.push({ id: 'canteen-lady', type: 'person', label: '食堂阿姨', mesh: canteenLady });
+  const canteenLady = buildCanteenLady(R.scene, { position: new THREE.Vector3(-48.16, 0, 7.24), rotationY: Math.PI });
   // 操场东北角那一堂正在上的体育课：老师面向 -x 站在 (107.59, -8.95)，
   // 前方 5 米排三排 × 每排十个、面向 +x 的站立学生。
   // 返回值必须留着 —— 混进队伍那套玩法要知道每个学生的格子坐标（slots）
@@ -96,14 +95,21 @@ export function createGame({ document, window, location, performance, requestAni
         '请假条': '教师签字已经补全，可以作为正门的离校凭证。',
         '可乐': '一瓶冰可乐。张三托你带的。',
         '钳子': '一把老虎钳，看着挺唬人。',
-        '废椅子': '一把还能站人的废椅子，应该能垫脚？',
+        '椅子': '可以拿来垫脚，按 G 放下。',
       };
       showPickup(`拿到 ${name}`, lines[name] || `背包里多了一件东西：${name}。`);
       sound.cue('paper');
     },
   });
   const sports = createSports({ scene: R.scene, camera: R.camera, world, player, campus, document });
-  const interactables = [...level.interactables, ...(campus.interactables || []), ...namedPeople, ...inventory.interactables, ...sports.interactables];
+  const dutyArea = buildDutyArea(R.scene, world);
+  const duty = createDuty({
+    area: dutyArea, player, world, inventory, showDialogue, fadeText, caught,
+    isHidden: () => hidden,
+    isHandsBusy: () => inventory.has('chair') || sports.holdingBall,
+  });
+  const interactables = [...level.interactables, ...(campus.interactables || []), ...namedPeople,
+    ...inventory.interactables, ...sports.interactables, ...duty.interactables];
   // 解散后的体育课和张三的交易独立于体育老师的盘问与搜捕。
   const peClassBehavior = createPeClass({
     player, peClass, inventory, notify,
@@ -133,6 +139,10 @@ export function createGame({ document, window, location, performance, requestAni
     ShiftLeft: 'run', ShiftRight: 'run', KeyC: 'crouch',
   };
   let started = false;
+  let pausedAt = null;
+  let hadPointerLock = false;
+  const pauseMenu = document.getElementById('pause-menu');
+  const pauseResume = document.getElementById('pause-resume');
   const waitingToResume = !!resumeCheckpoint && resumeNeedsClick;
   let copyStatus = '';
   let copyStatusUntil = 0;
@@ -154,6 +164,7 @@ export function createGame({ document, window, location, performance, requestAni
   const heatFillEl = document.getElementById('heat-fill');
   const bumpEl = document.getElementById('bump-text');
   const suspicionNotice = document.getElementById('suspicion-notice');
+  const noteReminder = document.getElementById('note-reminder');
   const objectiveEl = document.getElementById('objective');
   let bumpCooldown = 0;
   // 玩家自己那张课桌的位置（桌子在椅子右边 0.78，椅 x = SEAT.x）。
@@ -166,24 +177,13 @@ export function createGame({ document, window, location, performance, requestAni
   let classDeadline = resumeCheckpoint?.classDeadline ?? null;
   let countdownRemaining = classDeadline === null ? classDuration : Math.max(0, classDeadline - Date.now());
   let countdownLast = performance.now();
-  let recoveries = 0;
+  const recoveries = resumeCheckpoint?.recoveries ?? 0;
   let questions = 0;
   let hidingVisits = 0;
-  // 存档：**只有玩家自己按过 F 存的才算**。
-  // 原来这里是 `{ name: '座位', ... rank: 0 }` 再加两个自动检查点（教室后门 / 一楼楼梯口），
-  // 等于死了必然被送回某处，玩家没有任何压力 —— 被抓只是"多跑一段路"。
-  // 现在初始为 null：没存过档就死 = 这一局从头再来；存过档才给你"回到存档点"这个选项。
-  // 存档点在各层厕所里（school.js 的 toilet-save-N），踩到旁边按 F 存。
-  let savedCheckpoint = null;
-  let classroomCheckpoint = resumeCheckpoint;
+  let checkpoint = resumeCheckpoint;
+  const checkpointName = () => checkpoint?.checkpointId === 'east-stairs' ? '东楼梯平台' : '教室后门';
   let hidden = false;
-  let recoveryGrace = 0;
 
-  // 垃圾桶躲藏（用户 m04233 / m04328）：
-  //   · 钻进桶里 = 人不能动，视角只留正面一条横缝（player.js 的 hiddenIn 分支）
-  //   · 搜捕期间桶顶上浮一个橙色方块，穿墙可见 —— 这个渲染器只按 ink id 上色、
-  //     没有透明通道，做不了半透明轮廓，只能用"悬空实心亮块"当路标
-  //   · 每个桶只能用一次，用过就掀盖，再按 F 只给一句提示
   const hideBins = campus.hideBins || [];
   let binRaidHint = 0;      // 搜捕期间刷新提示的节流
   let inBin = null;         // 当前躲着的桶（= player.hiddenIn，单独存一份方便判断）
@@ -243,18 +243,11 @@ export function createGame({ document, window, location, performance, requestAni
       dropToast(label, p.x + fx * 0.8, p.z + fz * 0.8);
       return true;
     };
-    // 椅子要同步通知翻墙路线，否则它会一直以为玩家还扛着。
-    // 落点必须传过去 —— 只清标志位的话，椅子 mesh 会留在食堂二楼原位、
-    // 而且仍是隐藏状态，玩家看到的是"扔下去之后椅子回原位还隐身了"。
-    const fx = -Math.sin(player.yaw), fz = -Math.cos(player.yaw);
-    if (drop('chair', '废椅子')) {
-      backwallRoute.dropChair?.(new THREE.Vector3(
-        p.x + fx * 0.8,
-        p.y,                 // 玩家脚下的地面高度，扔下去就落这一层
-        p.z + fz * 0.8
-      ));
-      notify('废椅子扔在地上了。回去还能捡。');
-      return true;
+    if (inventory.has('chair')) {
+      const fx = -Math.sin(player.yaw), fz = -Math.cos(player.yaw);
+      const placed = backwallRoute.dropChair(new THREE.Vector3(p.x + fx, p.y, p.z + fz));
+      notify(placed ? '椅子放下了，可以再搬起来。' : '这里放不下椅子，换个空一点的位置。');
+      return placed;
     }
     if (drop('tongs', '老虎钳')) {
       notify('老虎钳扔在地上了。');
@@ -282,7 +275,36 @@ export function createGame({ document, window, location, performance, requestAni
     } catch {}
   }
 
+  function pauseGame() {
+    if (pausedAt !== null || !started || spectator || ended || pendingRecovery) return;
+    if (updateCountdown()) return;
+    pausedAt = performance.now();
+    clearInput();
+    document.getElementById('pause-status').textContent = [countdownEl.textContent,
+      `全局可疑度：${Math.round(heat)}%`, `最近存档：${checkpoint ? checkpointName() : '未激活'}`].join('\n');
+    pauseMenu.classList.add('open');
+    if (document.pointerLockElement === canvas) document.exitPointerLock();
+    pauseResume.focus?.();
+  }
+
+  function resumeGame() {
+    if (pausedAt === null) return;
+    countdownLast = last = performance.now();
+    if (classDeadline !== null) classDeadline = Date.now() + countdownRemaining;
+    pausedAt = null;
+    pauseMenu.classList.remove('open');
+    if (!dialogue && !map.isOpen()) lockPointer();
+  }
+
+  pauseResume.addEventListener('click', resumeGame);
+  document.addEventListener('pointerlockchange', () => {
+    const locked = document.pointerLockElement === canvas;
+    if (hadPointerLock && !locked && !dialogue && !map.isOpen()) pauseGame();
+    hadPointerLock = locked;
+  });
+
   function chooseDialogue(index) {
+    if (pausedAt !== null) return false;
     const option = dialogue?.options[index];
     if (!option || option.disabled) return false;
     dialogue = null;
@@ -401,42 +423,25 @@ export function createGame({ document, window, location, performance, requestAni
     dialogue = null;
     dialogueEl.classList.remove('open');
     const options = [];
-    if (classroomCheckpoint) {
+    if (checkpoint) {
       options.push({
-        text: '回到教室后门',
-        hint: '恢复刚离开教室时的世界状态',
-        primary: !savedCheckpoint,
+        text: `回到${checkpointName()}`,
+        hint: '恢复最近的自动存档',
+        primary: true,
         onSelect: () => {
           if (updateCountdown()) return;
-          if (!(onRestoreCheckpoint ?? (snapshot => reloadClassroomCheckpoint(window, location, snapshot)))({ ...classroomCheckpoint, classDeadline })) {
+          const restore = onRestoreCheckpoint ?? (snapshot => reloadClassroomCheckpoint(window, location, snapshot));
+          if (!restore({ ...checkpoint, classDeadline, recoveries: recoveries + 1 })) {
             document.getElementById('ending-text').textContent = `${reason}\n\n存档暂时读不出来。`;
           }
         },
       });
     }
-    if (savedCheckpoint) {
-      options.push({
-        text: '回到存档点',
-        hint: savedCheckpoint.name,
-        primary: true,
-        onSelect: () => {
-          if (updateCountdown()) return;
-          ended = null;
-          endingEl.classList.remove('open');
-          recover(reason);
-        },
-      });
-      options.push({ text: '从头开始', hint: '胜败乃常事，我要重来夺回一切', onSelect: restartPlay });
-    } else {
-      options.push({ text: '从头开始', primary: !classroomCheckpoint, onSelect: restartPlay });
-    }
-    const tail = savedCheckpoint ? `存档点：${savedCheckpoint.name}` :
-      classroomCheckpoint ? '存档点：教室后门' : '还没有存档。';
+    options.push({ text: '从头开始', primary: !checkpoint, onSelect: restartPlay });
+    const tail = checkpoint ? `存档点：${checkpointName()}` : '还没有存档。';
     showEnding(`${reason}\n\n${tail}`, options);
   }
-  // 所有"被抓"统一走这里排队，下一帧进 die()。
-  // 原来排队后是 recover()（拎回座位继续），现在被抓就是死 ——
-  // 唯一的活路是回存档点，而且那也得玩家自己去厕所按过 F。
+  // 被抓统一排队，由主循环打开结束面板。
   let pendingRecovery = null;
   function caught(reason) {
     pendingRecovery ??= reason;
@@ -467,27 +472,17 @@ export function createGame({ document, window, location, performance, requestAni
   const directorBehavior = createDirectorBehavior({ world, level, player, director, inventory, random: worldRandom, hallwayOpening: !legacyDebug, showDialogue, endGame: caught, onCue: notify, onFade: fadeText, onPursuit: directorPursuit, onHeat: (amount) => addHeatAmount(amount), isHidden: () => hidden });
   const backwallRoute = createBackwallRoute({
     scene: R.scene, campus, player, inventory, notify, random: worldRandom,
-    onWin: (route) => win(route), onCaught: caught,
+    onWin: (route) => win(route), onCaught: caught, onFade: fadeText,
     onNoise: () => sound.cue('gate'), onStep: () => sound.cue('patrol'),
     // 搜捕期间躲好（隔间门关上 / 钻进垃圾桶）他就看不见人。
     isHidden: () => hidden,
     // 翻器材室留下的痕迹要真的进全局可疑度（以前只记在 backwall-route 自己的
     // 局部变量里，翻到 100% 也不触发搜捕 —— 用户报的就是这个 bug）。
     onHeat: (amount) => addHeatAmount(amount),
-    // 搜索黄区里没松手：出声。巡查老师当场警觉 + 全局可疑度多记一点。
-    // 完美搜索（黄区都松了手）只按 spots[i].heat 记；响一声才额外加 RACKET_HEAT。
-    onRacket: (label, extra = 0, heard = true) => {
+    onRacket: (label, extra) => {
       sound.cue('alert');
-      if (extra > 0) {
-        addHeatAmount(extra);
-        notify(heard
-          ? `叮叮当当 —— ${label}里的东西被你撞响了。老师朝这边看过来。`
-          : `叮叮当当 —— ${label}里的东西被你撞响了。这地方离老师很远，没人听见。`);
-      } else {
-        notify(heard
-          ? `又一声 —— ${label}里的东西被你撞响了。老师朝这边看过来。`
-          : `又一声 —— ${label}里的东西被你撞响了。还是没人听见。`);
-      }
+      if (extra > 0) addHeatAmount(extra);
+      notify(`${label}里的东西被你撞响了。`);
     },
   });
   interactables.push(...backwallRoute.interactables);
@@ -498,20 +493,6 @@ export function createGame({ document, window, location, performance, requestAni
     onCaught: caught,
     isHidden: () => hidden,
     inventory,
-  });
-  // 食堂阿姨：平时不追人，看见就喊一句 + 加一小截可疑度，每 45 秒进后厨 12 秒。
-  // 传 world + kitchenDoor 是为了让她自己用 A* 走进后厨（门由导航在她走到门边时推开），
-  // 而不是原来那种"到点直接传送进去、12 秒后再传送回来"。
-  // onCaught：全校搜捕期间她也出食堂追人，抓到即死。
-  const canteenLadyBehavior = createCanteenLady({
-    world, lady: canteenLady, player, notify,
-    kitchenDoor: campus.canteenKitchenDoor,
-    inventory,
-    showDialogue,
-    dialogueOpen: () => !!dialogue,
-    onHeat: (amount) => addHeatAmount(amount),
-    onCaught: caught,
-    isHidden: () => hidden,
   });
   const map = createMap({ document, getPlayer: () => ({ x: player.body.pos.x, y: player.body.pos.y, z: player.body.pos.z, yaw: player.yaw }) });
   const stallDoors = level.interactables.filter(item => item.id?.startsWith('toilet-stall-'));
@@ -616,6 +597,12 @@ export function createGame({ document, window, location, performance, requestAni
       }
       return;
     }
+    if (e.code === 'Escape' && !e.repeat && started && !ended) {
+      if (pausedAt === null) pauseGame(); else resumeGame();
+      e.preventDefault();
+      return;
+    }
+    if (pausedAt !== null) return;
     if (map.isOpen()) {
       if (e.code === 'KeyM' && !e.repeat) { map.close(); lockPointer(); e.preventDefault(); }
       return;
@@ -638,6 +625,10 @@ export function createGame({ document, window, location, performance, requestAni
     // 只处理"能扔"的两样：废椅子、钳子。试卷和请假条是任务道具，扔了会卡关，
     // 所以不响应 —— 与其让玩家扔掉关键证据再找不到，不如干脆不给扔。
     if (e.code === 'KeyG' && !e.repeat) { dropHeldItem(); e.preventDefault(); }
+    if (e.code === 'KeyQ' && !e.repeat && !player.hiddenIn && !player.climbing && !office.escorting && target?.type === 'bin') {
+      if (target.bin.kick(player)) sound.cue('gate');
+      e.preventDefault();
+    }
     if (e.code === 'KeyP' && !e.repeat) {
       const p = player.body.pos;
       const text = `${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${p.z.toFixed(2)}`;
@@ -679,7 +670,11 @@ export function createGame({ document, window, location, performance, requestAni
   checkpointMarker.rotation.x = -Math.PI / 2;
   checkpointMarker.position.copy(rearThreshold).y += 0.06;
   checkpointMarker.visible = false;
-  R.scene.add(checkpointMarker);
+  const stairCheckpoint = new THREE.Vector3(27.75, 2, -3.42);
+  const stairCheckpointMarker = checkpointMarker.clone();
+  stairCheckpointMarker.position.copy(stairCheckpoint).y += 0.035;
+  stairCheckpointMarker.visible = checkpoint?.checkpointId !== 'east-stairs';
+  R.scene.add(checkpointMarker, stairCheckpointMarker);
 
   // 第三关只记录玩家亲自获得的情报；地图本身始终完整可见。
   let friendIntel = null;
@@ -829,14 +824,16 @@ export function createGame({ document, window, location, performance, requestAni
     if (highlight.visible) { highlight.setFromObject(target.mesh); highlight.update(); }
     const heldHint = legacyDebug ? '' : opening.heldHint(target);
     interaction.textContent = heldHint || (target ? (target.type === 'person' ? target.label : `F  ${target.label}`) : '');
+    if (player.hiddenIn) interaction.textContent += '\n按下w a s d来带着垃圾桶移动';
     const held = inventory.selectedItem();
+    noteReminder.hidden = !inOpening() || held?.id !== 'opening-note' || !!ended;
     const itemHint = held && {
       'math-paper': '考得还不错的试卷，上面有笔记。',
       'opening-draft-paper': '按 F 写入东西',
       'opening-note': inOpening() ? '瞄准后门边的朋友，按 F 投递' : '瞄准空处，按 F 投掷以转移注意',
     }[held.id];
     const hintEl = document.getElementById('held-item');
-    const hint = inventory.has('chair') ? '废椅子 · 按 G 放下' : itemHint ? `${held.name} · ${itemHint}` : '';
+    const hint = inventory.has('chair') ? '椅子 · 按 G 放下' : itemHint ? `${held.name} · ${itemHint}` : '';
     if (hintEl && hintEl.textContent !== hint) hintEl.textContent = hint;
   }
 
@@ -904,7 +901,7 @@ export function createGame({ document, window, location, performance, requestAni
     document.getElementById('spectator-hud').classList.add('open');
     startPlay();
   } else if (waitingToResume) {
-    document.getElementById('start-title').textContent = '已回到教室后门';
+    document.getElementById('start-title').textContent = `已回到${checkpointName()}`;
     startButton.textContent = '点击继续';
     start.classList.add('resume');
   } else if (autoStart || resumeCheckpoint) {
@@ -963,7 +960,10 @@ export function createGame({ document, window, location, performance, requestAni
   function useBin(bin) {
     if (player.hiddenIn) {
       const wasIn = player.hiddenIn;
-      player.leaveBin();
+      if (!player.leaveBin()) {
+        notify('旁边被挡住了，先挪一下垃圾桶。');
+        return true;
+      }
       wasIn.occupied = false;
       inBin = null;
       hidden = false;
@@ -971,20 +971,14 @@ export function createGame({ document, window, location, performance, requestAni
       notify(`从${wasIn.name}的垃圾桶里爬出来。`);
       return true;
     }
-    if (bin.used) {
-      notify('这个垃圾桶已经躲过了 —— 盖子敞着，藏不住人。');
-      return true;
-    }
     if (!player.enterBin(bin)) return false;
-    bin.used = true;
     bin.occupied = true;
-    // 用过就掀盖：把盖子抬起来并歪一点，从外面一眼能看出这桶不能用了。
     bin.marker.visible = false;
     inBin = bin;
     hidden = true;
     hidingVisits++;
     sound.cue('paper');
-    notify(`躲进${bin.name}的垃圾桶。按 F 爬出来。`);
+    notify(`躲进${bin.name}的垃圾桶。WASD 可以慢慢移动，按 F 爬出来。`);
     return true;
   }
 
@@ -1025,7 +1019,7 @@ export function createGame({ document, window, location, performance, requestAni
     let nearest = null;
     let nearestD = Infinity;
     for (const bin of hideBins) {
-      const usable = !bin.used && !player.hiddenIn;
+      const usable = !bin.tipped && !bin.occupied && !player.hiddenIn;
       bin.marker.visible = usable && raid > 0;
       if (bin.marker.visible) {
         // 方块上下浮动一点，穿墙也更容易被注意到
@@ -1062,22 +1056,6 @@ export function createGame({ document, window, location, performance, requestAni
     }
   }
 
-  // 存档：只在厕所里的存档点按 F 触发。
-  // 原来的 updateCheckpoint 会在"走出教室后门""走到一楼"时自动写检查点，
-  // 那是"死亡必被救"的设计，玩家没有压力。现在全部删掉，改成手动存档。
-  function saveHere(spot) {
-    const p = player.body.pos;
-    savedCheckpoint = {
-      name: spot.label.replace(/^存档（|）$/g, '') || `${spot.floor + 1} 楼厕所`,
-      position: new THREE.Vector3(p.x, p.y, p.z),
-      yaw: player.yaw,
-      floor: spot.floor,
-    };
-    sound.cue('bell');
-    notify(`已存档：${savedCheckpoint.name}。被抓后可以回到这里，也可以选择从头开始。`);
-    return true;
-  }
-
   function updateObjective() {
     if (hallwayPhase === 'complete') {
       const { toiletSupervising, toiletSupervisionPursuit } = directorBehavior.getState();
@@ -1098,36 +1076,10 @@ export function createGame({ document, window, location, performance, requestAni
     else if (inventory.has('leave-slip')) text = '目标：正门逃学\n去南墙大门，向门卫出示请假条。\n等他开门后，真正走出校园。';
     else if (inventory.has('leave-slip-blank')) text = '目标：把请假条签了\n操场东北角那堂体育课，队伍里有个熟人。\n先去小卖部买包辣条，再按 F 混进队伍。';
     else if (inventory.has('pliers') && !routeState.wireOpened) text = '目标：后墙·狗洞\n去北墙橙色标记的狗洞，按住 F 剪铁网。\n剪开后再按住 C 蹲着钻出去。';
-    else if (inventory.has('chair') || routeState.carried || routeState.placed) text = '目标：后墙·翻墙\n把椅子搬到食堂西侧无栏杆缺口。\n观察实体巡查老师，F 放椅子，再按 F 翻越。';
-    else text = '目标：选择出口\n正门需要办公室请假条。\n后墙·狗洞需要器材室翻出来的钳子（11 处容器随机藏）。\n后墙·翻墙需要食堂二楼废椅子。\n按 M 查看地图。';
+    else if (inventory.has('chair')) text = '目标：后墙·翻墙\n在食堂西侧缺口附近按 G 放下椅子。\n踩上椅子，按空格跳过后墙。';
+    else if (routeState.placed) text = '目标：后墙·翻墙\n踩上椅子，按空格跳过后墙。';
+    else text = '目标：选择出口\n正门需要办公室请假条。\n后墙·狗洞需要器材室翻出来的钳子（11 处容器随机藏）。\n后墙·翻墙可用椅子或倒下的垃圾桶垫脚。\n按 M 查看地图。';
     if (objectiveEl.textContent !== text) objectiveEl.textContent = text;
-  }
-
-  function recover(reason) {
-    if (!savedCheckpoint) return;   // 没存档就没得回，只能从头开始
-    recoveries++;
-    ended = null;
-    pendingRecovery = null;
-    dialogue = null;
-    dialogueEl.classList.remove('open');
-    clearInput();
-    classroom.reset();
-    directorBehavior.reset();
-    backwallRoute.reset();
-    sportsTeacherBehavior.reset();
-    canteenLadyBehavior.reset();
-    office.resetAfterCapture();
-    hidden = false;
-    recoveryGrace = 5;
-    // 回档 = 这一轮翻篇：搜捕结束，可疑度砍一半（不是清零，
-    // 免得玩家靠"故意被抓"来洗白）。
-    raid = 0;
-    heat = Math.min(heat, HEAT_MAX * 0.5);
-    lastDirectorMode = '';
-    lastBackwallWarning = false;
-    lastOfficeSeen = false;
-    player.teleport(savedCheckpoint.position, savedCheckpoint.yaw);
-    notify(`${reason}\n回到${savedCheckpoint.name}，道具和椅子状态保留。`);
   }
 
   let routeState = { label: '', warning: false, progress: 0 };
@@ -1209,7 +1161,6 @@ export function createGame({ document, window, location, performance, requestAni
     directorBehavior.alarm(true, RAID_TIME);
     backwallRoute.raid(true, RAID_TIME);
     sportsTeacherBehavior.raid(true, RAID_TIME);
-    canteenLadyBehavior.raid(true, RAID_TIME);
     // 队伍立刻解散、玩家从格子里放出来 —— 否则玩家站在队伍里能靠搜捕白嫖安全。
     peClassBehavior.onRaidStart();
     sound.cue('alert');
@@ -1218,7 +1169,6 @@ export function createGame({ document, window, location, performance, requestAni
   }
 
   function updateStatus(dt) {
-    recoveryGrace = Math.max(0, recoveryGrace - dt);
     const cs = classroom.getState();
     const classroomMode = cs.mode;
     const directorState = directorBehavior.getState();
@@ -1265,7 +1215,6 @@ export function createGame({ document, window, location, performance, requestAni
         directorBehavior.goHome();
         backwallRoute.goHome();
         sportsTeacherBehavior.goHome();
-        canteenLadyBehavior.goHome();
       }
     }
     // 右上角全局可疑度：一直显示，涨起来变色。
@@ -1298,7 +1247,6 @@ export function createGame({ document, window, location, performance, requestAni
     if (['chasing', 'searching'].includes(classroomMode) || ['chasing', 'searching'].includes(directorMode)) { status = '被盯上了！找遮挡或回教室'; levelOfRisk = 0.9; }
     // 老师正在攒注意值（还没满）：给个明确提示，玩家能看见自己快被发现了。
     if (cs.notice >= 60 && !['chasing', 'searching'].includes(classroomMode)) { status = '老师注意到你了 · 蹲下或回座位'; levelOfRisk = Math.max(levelOfRisk, 0.4); }
-    if (recoveryGrace > 0 && savedCheckpoint) { status = `回到${savedCheckpoint.name} · 5 秒缓冲`; levelOfRisk = 0; }
     // 全校搜捕优先级最高：这时候别再说"暂时没被发现"了。
     // 但如果玩家已经躲好了（隔间 / 垃圾桶），要让他看见"躲是有效的" ——
     // 原来这条无条件盖掉 hidden 文案，躲进桶里屏幕上还写"全校搜捕中"，玩家以为白躲了。
@@ -1316,14 +1264,17 @@ export function createGame({ document, window, location, performance, requestAni
     suspicionEl.textContent = status;
   }
 
-  function captureClassroomCheckpoint() {
-    classroomCheckpoint = {
-      version: 1, seed, elapsedPlay, opening: opening.getState(), inventory: inventory.getState(),
+  function captureCheckpoint(checkpointId, position = player.body.pos) {
+    const atStairs = checkpointId === 'east-stairs';
+    checkpoint = {
+      version: 1, checkpointId, seed, elapsedPlay, classDeadline, opening: opening.getState(), inventory: inventory.getState(),
+      duty: duty.snapshot(),
+      backwall: atStairs ? backwallRoute.getCheckpointState() : undefined,
       hallway: true, hallwayPhase, friendToilet: friendToilet.getState(), hallwayGate: level.hallwayGate?.getState(),
       intel: { friendIntel, zhangsanKnown, zhangsanMet, fallbackUsed, rearWallKnown, dogHoleKnown },
       levelFour: { zhangsan: peClassBehavior.serialize(), ...office.getCheckpointState(), rearHelpReady, rearHelpUsed },
       directorPursuitShown,
-      player: { position: player.body.pos.toArray(), velocity: player.body.vel.toArray(),
+      player: { position: position.toArray(), velocity: atStairs ? [0, 0, 0] : player.body.vel.toArray(),
         yaw: player.yaw, pitch: player.pitch, startYaw: player.startYaw, crouching: player.crouching, height: player.body.height,
         eyeH: player.eyeH, onGround: player.body.onGround, bobT: player.bobT, jumpBuf: player.jumpBuf,
         jumpNoiseT: player.jumpNoiseT, wasAirborne: player.wasAirborne },
@@ -1348,6 +1299,8 @@ export function createGame({ document, window, location, performance, requestAni
       if (resumeCheckpoint.opening?.rearAuthorized) directorBehavior.activateHallway();
     }
     inventory.restore(resumeCheckpoint.inventory);
+    duty.restore(resumeCheckpoint.duty);
+    backwallRoute.restoreCheckpoint(resumeCheckpoint.backwall);
     directorPursuitShown = resumeCheckpoint.directorPursuitShown ?? false;
     if (resumeCheckpoint.levelFour) {
       office.restoreCheckpoint(resumeCheckpoint.levelFour);
@@ -1364,7 +1317,7 @@ export function createGame({ document, window, location, performance, requestAni
     R.camera.position.copy(player.eye);
     R.camera.rotation.set(player.pitch, player.yaw, 0, 'YXZ');
     elapsedPlay = resumeCheckpoint.elapsedPlay;
-    notify('已回到教室后门 · 点击画面继续');
+    notify(`已回到${checkpointName()} · 点击继续`);
   }
 
   function updateOpeningActors(dt, before, teacherControlled = true) {
@@ -1384,7 +1337,7 @@ export function createGame({ document, window, location, performance, requestAni
         Math.hypot(p.x - rearThreshold.x, p.z - rearThreshold.z) <= 0.6) {
       if (hallwayPhase === 'waiting') hallwayPhase = 'active';
       checkpointMarker.visible = false;
-      captureClassroomCheckpoint();
+      if (checkpoint?.checkpointId !== 'east-stairs') captureCheckpoint('classroom-rear');
       return;
     }
     if (hallwayPhase === 'complete') return;
@@ -1465,6 +1418,14 @@ export function createGame({ document, window, location, performance, requestAni
     sports.update(dt);
     updateHiding();
     updateBinMarkers(dt);
+    if (!office.escorting) duty.update(dt);
+    const feet = player.body.pos;
+    if (stairCheckpointMarker.visible && !office.escorting && player.body.onGround &&
+        Math.abs(feet.y - stairCheckpoint.y) < 0.3 && Math.abs(feet.x - stairCheckpoint.x) <= 1.3 &&
+        feet.z >= -4.85 && feet.z <= -2.55) {
+      stairCheckpointMarker.visible = false;
+      captureCheckpoint('east-stairs', stairCheckpoint);
+    }
     bumpCooldown = Math.max(0, bumpCooldown - elapsed);
     const p = player.body.pos, room = level.classroom;
     const inRoom = p.x > room.x1 && p.x < room.x2 && p.z > room.z1 && p.z < room.z2 && Math.abs(p.y - room.floor * level.fh) < 2;
@@ -1495,10 +1456,9 @@ export function createGame({ document, window, location, performance, requestAni
     // 如果还按 !dialogue 卡着，六个 NPC 会全部冻在原地（实测 raidT 已经是 20
     // 但体育老师 mode 仍是 asking、位置一动不动，玩家站在操场永远抓不到）。
     const raiding = raid > 0;
-    if (!pendingRecovery && (raiding || (legacyDebug && !dialogue)) && recoveryGrace <= 0) classroom.update(dt);
-    if (!pendingRecovery && (raiding || !dialogue) && !office.escorting && recoveryGrace <= 0) directorBehavior.update(dt);
+    if (!pendingRecovery && (raiding || (legacyDebug && !dialogue))) classroom.update(dt);
+    if (!pendingRecovery && (raiding || !dialogue) && !office.escorting) directorBehavior.update(dt);
     if (!pendingRecovery && (raiding || !dialogue) && !office.escorting) sportsTeacherBehavior.update(dt);
-    if (!pendingRecovery && (raiding || !dialogue) && !office.escorting) canteenLadyBehavior.update(dt);
     // 体育课：队伍状态机（观察 / 报数 / 解散）。
     // 搜捕时也要跑 —— 它要负责把队伍解散、把玩家从格子里放出来。
     if (!pendingRecovery && !office.escorting) peClassBehavior.update(dt);
@@ -1513,6 +1473,7 @@ export function createGame({ document, window, location, performance, requestAni
   }
 
   function step(dt, t, elapsed = dt) {
+    if (pausedAt !== null) return;
     if (!spectator && !endingPreview) {
       if (started && classDeadline === null) startCountdown();
       if (classDeadline !== null && !endingSequence && updateCountdown()) return;
@@ -1523,6 +1484,7 @@ export function createGame({ document, window, location, performance, requestAni
     }
     if (spectator) {
       updateSpectator(dt);
+      dutyArea.update(dt);
       R.render(t, {}, spectator);
       return;
     }
@@ -1554,17 +1516,13 @@ export function createGame({ document, window, location, performance, requestAni
     }
     updateTarget();
     if (started && !dialogue && !ended && !pendingRecovery && !office.escorting && !player.climbing && input.interact) {
-      // 存档点走单独分支：它不"改变世界"，只记下玩家站的位置。
       if (openingFrame) {
         if (opening.active && !opening.interact(target) && target?.type === 'seat') target.interact(player);
       } else if (target === level.hallwayGate && target) {
         target.interact(player, fadeText);
       } else if (!legacyDebug && (opening.prioritizesHeldInteraction(target) || target === level.opening.book || target === level.opening.desk)) {
         opening.interact(target);
-      } else if (target?.type === 'save') {
-        saveHere(target);
       } else if (target?.type === 'bin') {
-        // 钻进 / 爬出垃圾桶（一次性，见 useBin）
         useBin(target.bin);
       } else if (target?.type === 'deskSearch') {
         office.startDeskSearch(target);
@@ -1582,6 +1540,7 @@ export function createGame({ document, window, location, performance, requestAni
     }
     input.interact = false;
     if (pendingRecovery && !ended) die(pendingRecovery);
+    duty.updatePresentation(ended || dialogue ? 0 : dt);
     updateCoordinates();
     R.render(t, { hurt: 0, flash: 0, lowHp: 0 });
     input.mouseDX = 0;
@@ -1612,9 +1571,9 @@ export function createGame({ document, window, location, performance, requestAni
       hallway: { phase: hallwayPhase, checkpoint: rearThreshold.toArray(), friend: friendToilet.getState(), gate: level.hallwayGate?.getState() },
       intel: { friendIntel, zhangsanKnown, zhangsanMet, fallbackUsed, rearWallKnown, dogHoleKnown },
       sports: sports.getState(), sportsTeacher: sportsTeacherBehavior.getState(),
-      canteenLady: canteenLadyBehavior.getState(),
+      canteenLady: { mode: 'idle', position: canteenLady.position.toArray() },
       office: office.getState(),
-      route: { ...routeState, checkpoint: savedCheckpoint?.name ?? (classroomCheckpoint ? '教室后门' : '未存档'), recoveries, questions, hidingVisits, gateOpen, gateChecking: gateCheck > 0, hidden, objective: objectiveEl.textContent },
+      route: { ...routeState, checkpoint: checkpoint ? checkpointName() : '未存档', recoveries, questions, hidingVisits, gateOpen, gateChecking: gateCheck > 0, hidden, objective: objectiveEl.textContent },
       dialogue: dialogue ? { speaker: dialogue.speaker, text: dialogue.text, options: dialogue.options.map(o => o.text),
         disabledOptions: dialogue.options.flatMap((option, index) => option.disabled ? [index] : []) } : null,
       player: { position: player.body.pos.toArray(), velocity: player.body.vel.toArray(), yaw: player.yaw,
@@ -1645,7 +1604,7 @@ export function createGame({ document, window, location, performance, requestAni
     // 探针专用：碰撞体世界。合并几何反查不到"哪块盒子在挡人"时（用户报
     // "这里有个莫名其妙的立方体"），只能靠碰撞体 AABB 精确定位。
     world,
-    getCheckpoint: () => structuredClone(classroomCheckpoint),
+    getCheckpoint: () => structuredClone(checkpoint),
     } : {}),
   };
 }

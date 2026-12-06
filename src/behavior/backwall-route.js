@@ -5,11 +5,9 @@ import { makeBody } from '../core/physics.js';
 import { INK } from '../presentation/render.js';
 import { createSearchRhythm, advance as advanceSearch, inDanger } from './search-rhythm.js';
 
+// 后墙老师速度：正常走路恢复原速，追人（奔跑）设为玩家跑速（5.6）的 0.9 倍。
 const PATROL_SPEED = 1.35;
-// 追击速度对齐玩家跑速 5.6，只慢一点点。
-const CHASE_SPEED = 5.2;
-// ---- 全校搜捕 ----
-// 速度加成必须明显高于玩家跑速 5.6，否则玩家按住 Shift 就永远甩得掉。
+const CHASE_SPEED = 5.04;
 const RAID_SPEED = 7.4;
 // 搜捕期间的抓捕半径：平时是 CATCH_RANGE（1.4m），搜捕时放宽到 1.6m。
 const RAID_CATCH = 1.6;
@@ -24,21 +22,16 @@ const RAID_CATCH = 1.6;
 // 现在改成 1.4 米 + 碰到即抓（和搜捕用同一套 canTouch 障碍判定，不会隔墙抓）。
 const CATCH_RANGE = 1.4;
 const CUT_SECONDS = 5;
-// 听觉：西墙外这片是开阔地，脚步声传得远。取 13m 上限，
-// 玩家跑（11m）能听见、走（6m）要靠近些、蹲着挪（2m）基本听不到。
-const HEAR_RANGE = 13;
-// 听到之后回头张望多久；张望期间看见人才开始累积 notice。
-const SUSPICIOUS_TIME = 1.5;
-// 张望时每秒钟涨多少可疑值（100 为满）。12m 外约 5 秒，贴脸约 1 秒。
-const NOTICE_RATE = 100 / 5;
+const WALL_HINT_X = -70;
+const WALL_HINT_Z = 36.94;
+const WALL_HINT_RADIUS = 16;
 // ---- 翻找的可疑度 ----
 // 完美搜索（黄区都松了手）只加这一处容器自己的 heat（2~6，见 campus.js 的 spots）。
 // 没完全成功（按穿了黄区、东西撞响）额外加 RACKET_HEAT 一点。
 // 原来这里是每次响 +12 且进度清零，等于一处失手就要重翻两遍还赔 12，
 // 比"翻完三处"还贵 —— 玩家干脆不看黄条一路按到底反而更亏，节奏设计失效。
 const RACKET_HEAT = 3;
-// 同一处容器最多记 2 次响声代价。之后还响只惊动老师、不再涨可疑度：
-// 否则手抖的人一处能刷到 30+，而"多加一点"的本意是提醒，不是惩罚。
+// 同一处容器最多记 2 次响声代价。
 const RACKET_MAX_PER_SPOT = 2;
 // ---- 追猎（searching）----
 // 用户要求（m09947）：searching 不再是"走到最后看见的位置、站 2.6 秒没人就回家"，
@@ -48,8 +41,6 @@ const RACKET_MAX_PER_SPOT = 2;
 //   ② 你躲进隔间 / 垃圾桶 / 蹲进花坛（isHidden）；
 //   ③ 你已经翻到墙外。
 const SEARCH_GIVE_UP = 10;
-// 追丢之后走回原位的速度。比巡逻 1.35 快一点、比追击 5.2 慢很多 ——
-// 观感上是"他没找到人，悻悻地走回去"，不是又冲过来。
 const RETURN_SPEED = 2.1;
 // 回原位规划的迭代上限。默认 PLAN_BUDGET 是 4000（为搜捕时的帧率压出来的），
 // 但"绕过整栋楼回家"要走 231 格、要扩展上万个格子 —— 4000 次迭代全花在
@@ -59,16 +50,12 @@ const RETURN_SPEED = 2.1;
 // 只在 returning 状态用，且目标固定、不每帧重算，所以不会影响搜捕帧率。
 const RETURN_PLAN_BUDGET = 24000;
 
-export function createBackwallRoute({ scene, campus, player, inventory, notify, onWin, onCaught, onNoise = () => {}, onStep = () => {}, onHeat = () => {}, onRacket = () => {},
+export function createBackwallRoute({ scene, campus, player, inventory, notify, onWin, onCaught, onFade = () => {}, onNoise = () => {}, onStep = () => {}, onHeat = () => {}, onRacket = () => {},
   // 玩家是否躲在完全看不见的地方（隔间门关上 / 钻进垃圾桶）。搜捕期间唯一有效的退路。
   isHidden = () => false, random = Math.random }) {
   const world = player.world;
   const wallX = campus.wall.x1;
-  const wallZ = (campus.lowWall.z1 + campus.lowWall.z2) / 2;
-
-  // ---- 翻墙（西墙无栏杆缺口，食堂二楼废椅子）----
-  const chair = campus.pickups.find(pickup => pickup.name === '椅子');
-  const placedPosition = new THREE.Vector3(wallX + 0.95, campus.lowWallSpot.y, wallZ);
+  const chairs = campus.pickups.filter(pickup => pickup.name === '椅子');
 
   // ---- 狗洞（北墙，器材室/监控室拿钳子剪铁网）----
   const hole = campus.hole;
@@ -101,10 +88,11 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
   const moveTarget = new THREE.Vector3();
 
   // 状态
-  let carried = false;
-  let placed = false;
-  let vaulting = false;
+  let carriedChair = null;
+  let crossedWall = false;
   let escaped = false;
+  let wallHintShown = false;
+  let previousX = player.body.pos.x;
   // 翻找：每处容器各自记进度，翻完就进 opened；钳子藏在 spots[pliersIndex]。
   const opened = new Set();
   let pliersIndex = 0;
@@ -129,11 +117,6 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
   // 全校搜捕剩余秒数。> 0 时他不再守着西墙那片地（inPatrolArea），
   // 而是穿过整个校园朝玩家赶，速度用 RAID_SPEED，贴到 RAID_CATCH 直接判死。
   let raidT = 0;
-  // 听觉状态
-  let notice = 0;            // 0~100 可疑值
-  let suspiciousT = 0;       // 回头张望剩余时间
-  let hearClock = 0;         // 判定节流
-  const noisePoint = new THREE.Vector3();   // 最后一次听到脚步的位置
 
   function distanceToPlayer() {
     return Math.hypot(player.body.pos.x - teacher.position.x, player.body.pos.z - teacher.position.z);
@@ -186,7 +169,7 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
     const distance = Math.hypot(dx, dz);
     // 视距放大：蹲 4.5 / 扛椅子 18 / 空手 16。原来 3.2/12/10.5 太近，
     // 玩家在西墙外侧来回走他都不抬头。
-    const range = player.crouching ? 4.5 : carried ? 18 : 16;
+    const range = player.crouching ? 4.5 : carriedChair ? 18 : 16;
     if (distance > range) return false;
     // 视野锥放宽到 0.02（约 ±89°），基本是"正前方整个半圆"。
     const forward = (-Math.sin(teacher.rotation.y) * dx - Math.cos(teacher.rotation.y) * dz) / (distance || 1);
@@ -222,39 +205,7 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
     }
     if (!silent) notify('后墙老师：全校搜捕，墙外也别待了。');
   }
-  // 听脚步：西墙外是空地，玩家搬着椅子跑过来声音很大。
-  // 听到不是直接抓，而是转身张望 —— 张望时看得见才累积 notice，满了才 alert()。
-  function hearsFootstep() {
-    if (cooldown > 0 || escaped || mode !== 'patrolling') return false;
-    const noise = player.noiseRadius || 0;
-    if (noise <= 0) return false;
-    if (distanceToPlayer() > Math.min(noise, HEAR_RANGE)) return false;
-    // 同层才听得见（他在墙内一楼、你在墙外地面，y 差得不多，用 2.2 兜一下）。
-    return Math.abs(player.body.pos.y - teacher.position.y) < 2.2;
-  }
-  // 张望时"看得见"的判定：不要求 inPatrolArea（玩家可能正贴着墙根走，
-  // 那也是他听见声音的位置），只要没遮挡 + 在视野锥里。
-  function seesNoiseSource() {
-    if (!visible()) return false;
-    const p = player.body.pos;
-    const dx = p.x - teacher.position.x, dz = p.z - teacher.position.z;
-    const distance = Math.hypot(dx, dz) || 1;
-    const range = player.crouching ? 4.5 : carried ? 18 : 16;
-    if (distance > range) return false;
-    return (-Math.sin(teacher.rotation.y) * dx - Math.cos(teacher.rotation.y) * dz) / distance > 0.02;
-  }
-  function startSuspicious() {
-    // 已经在张望时只续计时，不再喊一句 —— 否则连续撞响会每帧 notify 一次刷屏。
-    const already = mode === 'suspicious';
-    mode = 'suspicious';
-    notice = 0;
-    suspiciousT = SUSPICIOUS_TIME;
-    noisePoint.copy(player.body.pos);
-    face(noisePoint);
-    setTeacherPointing(teacher, false);
-    body.vel.x = body.vel.z = 0;
-    if (!already) notify('后墙老师：什么动静？');
-  }
+
   function moveTo(target, speed, dt) {
     moveTarget.copy(target);
     face(moveTarget);
@@ -428,26 +379,8 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
       return;
     }
     if (mode === 'patrolling') {
-      if (observationWindow > 0) patrol(dt);
-      else if (canDetect()) alert();
-      else {
-        // 看见人优先，看不见才听。判定节流 0.25 秒。
-        hearClock -= dt;
-        if (hearClock <= 0) {
-          hearClock = 0.25;
-          if (hearsFootstep()) startSuspicious();
-        }
-        if (mode === 'patrolling') patrol(dt);
-      }
-    } else if (mode === 'suspicious') {
-      // 回头张望：脸朝声音方向，看得见就涨可疑值，看不见就消。
-      face(noisePoint);
-      body.vel.x = body.vel.z = 0;
-      if (suspiciousT > 0) suspiciousT -= dt;
-      if (seesNoiseSource()) notice = Math.min(100, notice + NOTICE_RATE * dt);
-      else notice = Math.max(0, notice - 45 * dt);
-      if (notice >= 100) { notice = 0; alert(); }
-      else if (notice <= 0 && suspiciousT <= 0) { notice = 0; mode = 'patrolling'; wait = 0; }
+      if (observationWindow <= 0 && canDetect()) alert();
+      else patrol(dt);
     } else if (mode === 'alerting') {
       face(player.body.pos);
       timer -= dt;
@@ -487,7 +420,6 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
         // 躲进隔间 / 垃圾桶 / 蹲花坛：找不到人，寻路走回原位。
         mode = 'returning';
         wait = 0;
-        notice = 0;
       } else if (player.body.pos.x < wallX) {
         // 已经翻到墙外了，追不到 —— 也得走回去，别在原地发呆。
         mode = 'returning';
@@ -500,7 +432,6 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
         if (distance >= SEARCH_GIVE_UP && !seen) {
           mode = 'returning';
           wait = 0;
-          notice = 0;
         } else if (distance <= CATCH_RANGE && !isHidden() && canTouch()) {
           // 追上就是抓 —— 和 chasing 用同一套判定（碰到即抓，不站桩）。
           // isHidden 同 chasing：躲进桶 / 隔间 / 蹲花坛就不该被抓住。
@@ -522,7 +453,7 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
       else returnHome(dt);
     }
     const moving = Math.hypot(teacher.position.x - beforeX, teacher.position.z - beforeZ) > 0.001;
-    // searching 也在跑（5.2 m/s），步态和脚步声都要按追人的节奏算，
+    // searching 仍按追击速度算步态和脚步声，
     // 否则腿在原地慢慢挪、脚步声还是巡逻的 0.95 秒一拍，看着像滑行。
     const hunting = mode === 'chasing' || mode === 'searching';
     const gaitSpeed = mode === 'returning' ? RETURN_SPEED : hunting ? CHASE_SPEED : PATROL_SPEED;
@@ -575,57 +506,87 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
     },
   };
 
-  const chairPickup = {
-    id: 'backwall-chair-pickup', type: 'item', mesh: chair.mesh,
-    label: '搬起废椅子',
-    isNearby() {
-      if (carried || placed) return false;
-      const p = player.body.pos;
-      return Math.abs(p.y - chair.pos.y) < 1.5 && Math.hypot(p.x - chair.pos.x, p.z - chair.pos.z) < 2.2;
-    },
-    interact() {
-      if (carried || placed || !this.isNearby()) return false;
-      if (!inventory.add('chair', '废椅子')) return false;
-      carried = true;
-      chair.taken = true;
-      for (const mesh of chair.meshes) mesh.visible = false;
-      notify('搬起椅子了。去食堂西侧的无栏杆围墙，注意巡逻老师。');
-      return true;
-    },
-  };
+  function chairBounds(chair, position, height) {
+    const { x, y, z } = position;
+    const w = chair.width / 2, d = chair.depth / 2;
+    return {
+      min: { x: x - w, y, z: z - d },
+      max: { x: x + w, y: y + height, z: z + d },
+    };
+  }
 
-  const vault = {
-    id: 'backwall-vault', type: 'climb', mesh: chair.mesh,
-    get label() {
-      if (placed) return '踩椅翻墙';
-      return carried ? '把椅子放到墙边' : '需要食堂二楼的废椅子';
-    },
-    isNearby() {
-      if (escaped || vaulting) return false;
+  function setChairState(chair, position, taken, dropped) {
+    if (chair.collider) world.removeBox(chair.collider);
+    chair.collider = null;
+    chair.pos.copy(position);
+    chair.mesh.visible = !taken;
+    chair.taken = taken;
+    chair.dropped = dropped;
+    if (taken) return;
+    if (dropped) {
+      const { min, max } = chairBounds(chair, position, chair.seatHeight);
+      chair.collider = world.addBox(min, max, { tag: 'canteen-chair' });
+    } else if (chair.homeCollider) {
+      const { min, max, data } = chair.homeCollider;
+      chair.collider = world.addBox(min, max, data);
+    }
+    if (chair.collider) world.finalize();
+  }
+
+  const chairPickups = chairs.map(chair => {
+    function reachable(range) {
       const p = player.body.pos;
-      return Math.abs(p.y) < 2 && Math.abs(p.z - wallZ) < 2.3 && Math.abs(p.x - campus.lowWallSpot.x) < 2.6;
-    },
-    interact() {
-      if (vaulting || escaped) return false;
-      if (carried && !placed) {
-        const delta = placedPosition.clone().sub(chair.pos);
-        for (const mesh of chair.meshes) { mesh.position.add(delta); mesh.visible = true; }
-        chair.pos.copy(placedPosition);
-        placed = true; carried = false;
-        inventory.remove('chair');
-        onNoise();
-        notify('椅子放好了。对准围墙按 F 翻越；动作完成前仍可能被抓。');
+      if (carriedChair || chair.taken || Math.abs(p.y - chair.pos.y) >= 1.5 ||
+          Math.hypot(p.x - chair.pos.x, p.z - chair.pos.z) >= range) return false;
+      const seat = chair.pos.clone();
+      seat.y += chair.seatHeight;
+      return world.hasLineOfSight(player.eye, seat, box => box === chair.collider);
+    }
+    return {
+      id: chair.id, type: 'item', mesh: chair.mesh, label: '搬起椅子',
+      get collider() { return chair.collider; },
+      canInteract() { return !carriedChair && !chair.taken; },
+      isNearby() { return reachable(1.2); },
+      interact() {
+        if (!reachable(2.5) || inventory.has('chair') || !inventory.add('chair', '椅子')) return false;
+        carriedChair = chair;
+        setChairState(chair, chair.pos, true, false);
+        notify('搬起椅子了。按 G 放下。');
         return true;
-      }
-      if (placed && player.body.pos.x > wallX + 0.25) {
-        vaulting = player.climbTo(campus.lowWallOut, 1.35, 1.05);
-        if (vaulting) { player.yaw = Math.PI / 2; notify('踩上椅子，撑住墙沿……'); }
-        return vaulting;
-      }
-      notify('食堂二楼好像有一把废椅子来着...');
-      return false;
-    },
-  };
+      },
+    };
+  });
+
+  function dropChair(dropPos) {
+    if (!carriedChair || !dropPos) return false;
+    const chair = carriedChair;
+    const position = dropPos.clone();
+    const ground = world.raycast({ x: position.x, y: position.y + 0.02, z: position.z }, { x: 0, y: -1, z: 0 }, 2.5);
+    if (!ground) return false;
+    position.y = ground.point.y;
+    const { min, max } = chairBounds(chair, position, chair.height);
+    min.y += 0.001;
+    const p = player.body.pos, w = player.body.halfW;
+    const overlapsPlayer = min.x < p.x + w && max.x > p.x - w && min.z < p.z + w && max.z > p.z - w &&
+      min.y < p.y + player.body.height && max.y > p.y;
+    if (overlapsPlayer || world.overlapsAABB(min, max)) return false;
+    setChairState(chair, position, false, true);
+    carriedChair = null;
+    inventory.remove('chair');
+    return true;
+  }
+
+  function chairAtWall() {
+    return chairs.some(chair => chair.dropped && chair.pos.x > wallX && chair.pos.x < wallX + 3 &&
+      chair.pos.z > campus.lowWall.z1 && chair.pos.z < campus.lowWall.z2);
+  }
+
+  function syncWire() {
+    if (!wireOpened) return;
+    campus.holeWire.mesh.visible = false;
+    campus.holeLamp.visible = false;
+    world.removeBox(campus.holeWire.collider);
+  }
 
   function update(dt, holding) {
     if (!escaped) updateTeacher(dt);
@@ -650,20 +611,7 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
         // 那"多加一点"就成了空话。
         const times = racketCount.get(nearIndex) || 0;
         if (times < RACKET_MAX_PER_SPOT) racketCount.set(nearIndex, times + 1);
-        // 这里必须用 startSuspicious 而不是 alert：
-        // alert 会把 mode 设成 alerting，而 game.js 的 updateStatus 是拿
-        // routeState.warning（= mode 为 alerting/chasing）来记 HEAT_EVENT.backwallAlert（20）。
-        // 于是"翻东西撞响了"被当成"老师发现你了"，一次涨 20 而不是 3 ——
-        // 用户说的"现在加的太多了"就是这个。撞响只是"他听到动静回头看"，
-        // 该走 suspicious（回头张望，不记发现），真被发现才走 alert。
-        //
-        // 还有一条：器材室在校园东南角（x 96~112 / z 60~70），他守在西墙外，
-        // 隔着 150 多米。原来撞响无条件 startSuspicious，玩家在器材室翻个抽屉，
-        // 后墙老师也会喊"什么动静？"——用户报的就是这个。只有在他听力范围内
-        // 才惊动他；听不见的时候可疑度照加（翻东西留痕迹），但别喊、别转身。
-        const heard = distanceToPlayer() <= HEAR_RANGE;
-        if (heard) startSuspicious();
-        onRacket(spots[nearIndex].label, times < RACKET_MAX_PER_SPOT ? RACKET_HEAT : 0, heard);
+        onRacket(spots[nearIndex].label, times < RACKET_MAX_PER_SPOT ? RACKET_HEAT : 0);
       } else if (progress >= 1) {
         opened.add(nearIndex);
         spots[nearIndex].mesh.visible = false;
@@ -699,9 +647,7 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
       cut = Math.min(CUT_SECONDS, cut + dt);
       if (cut >= CUT_SECONDS) {
         wireOpened = true;
-        campus.holeWire.mesh.visible = false;
-        campus.holeLamp.visible = false;
-        world.removeBox(campus.holeWire.collider);
+        syncWire();
         notify('铁网开了！。');
       }
     }
@@ -713,22 +659,30 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
       else notify('洞口太矮，按住 C 蹲着过去。');
     }
 
-    // 翻墙出校
-    if (vaulting && !player.climbing && player.body.pos.x < wallX - 0.6 && Math.abs(player.body.pos.y) < 2) {
+    const p = player.body.pos;
+    const inWallGap = p.z > campus.lowWall.z1 && p.z < campus.lowWall.z2;
+    if (!wallHintShown && Math.abs(p.y - campus.lowWallTop) < 2 &&
+        Math.hypot(p.x - WALL_HINT_X, p.z - WALL_HINT_Z) < WALL_HINT_RADIUS) {
+      wallHintShown = true;
+      onFade('后墙还是太高了，在附近找个东西踮脚好了');
+    }
+    if (p.x >= wallX || !inWallGap) crossedWall = false;
+    if (previousX >= wallX && p.x < wallX && inWallGap && p.y >= campus.lowWallTop - 0.001) crossedWall = true;
+    previousX = p.x;
+    if (!escaped && crossedWall && p.x < wallX - 0.6) {
       escaped = true;
       onWin('后墙 · 翻墙');
     }
 
+    const carried = !!carriedChair;
+    const placed = chairAtWall();
     const searching = searchTarget !== null && search > 0;
     const spot = searching ? spots[searchTarget] : null;
     const searchProgress = spot ? Math.min(1, search / spot.secs) : 0;
-    const progress = searching ? searchProgress :
-      cutting ? cut / CUT_SECONDS :
-      vaulting && player.climbing ? player.climbing.elapsed / player.climbing.duration :
-      placed ? 1 : carried ? 0.5 : 0;
+    const progress = searching ? searchProgress : cutting ? cut / CUT_SECONDS : placed ? 1 : carried ? 0.5 : 0;
 
     return {
-      carried, placed, vaulting, escaped,
+      carried, placed, escaped,
       searched: opened.size > 0, searching: !!searching,
       openedSpots: opened.size, spotCount: spots.length,
       // 屏幕中间下方那条进度条要用的两个字段：
@@ -748,10 +702,7 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
       teacherMode: mode,
       teacher: { x: teacher.position.x, y: teacher.position.y, z: teacher.position.z, rotationY: teacher.rotation.y },
       progress,
-      // 翻找的文案不再写在这里 —— 它现在显示在屏幕中间下方那条进度条上
-      // （index.html 的 #search）。这里只留剪铁网 / 翻墙这两种需要留在左上角的。
-      label: cutting ? `剪开铁网 ${Math.round(progress * 100)}%` :
-             vaulting ? `翻越围墙 ${Math.round(progress * 100)}%` : '',
+      label: cutting ? `剪开铁网 ${Math.round(progress * 100)}%` : '',
     };
   }
 
@@ -776,7 +727,6 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
     patrolPath.path = []; patrolPath.repath = 0;
     chasePath.path = []; chasePath.repath = 0;
     returnPath.path = []; returnPath.repath = 0;
-    notice = 0; suspiciousT = 0; hearClock = 0;
     lastSeen.copy(home);
   }
 
@@ -786,12 +736,12 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
     teacher.rotation.y = Math.PI;
     setTeacherPointing(teacher, false);
     mode = 'patrolling'; waypoint = 1; wait = 0; timer = 0; lost = 0; closeTime = 0; cooldown = 5; stepClock = 0;
-    notice = 0; suspiciousT = 0; hearClock = 0;
     raidT = 0; raidPath = []; raidRepath = 0;
     patrolPath.path = []; patrolPath.repath = 0;
     chasePath.path = []; chasePath.repath = 0;
     returnPath.path = []; returnPath.repath = 0;
-    vaulting = false;
+    crossedWall = false;
+    previousX = player.body.pos.x;
     search = 0;
     searchTarget = null;
     rhythm = createSearchRhythm(random);
@@ -802,7 +752,32 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
 
   const teacherTarget = { id: 'backwall-teacher', type: 'person', label: '后墙巡查老师', mesh: teacher };
   return {
-    interactables: [...spotInteractables, wire, chairPickup, vault, teacherTarget],
+    interactables: [...spotInteractables, wire, ...chairPickups, teacherTarget],
+    getCheckpointState: () => ({
+      carriedChairId: carriedChair?.id,
+      placedChairs: chairs.filter(chair => chair.dropped).map(chair => [chair.id, chair.pos.toArray()]),
+      wallHintShown, opened: [...opened], pliersIndex, racketCount: [...racketCount], cut, wireOpened,
+    }),
+    restoreCheckpoint(state) {
+      if (!state) return;
+      ({ pliersIndex, cut, wireOpened } = state);
+      wallHintShown = !!state.wallHintShown;
+      const legacyId = 'backwall-chair-pickup';
+      const dropped = new Map(state.placedChairs ?? (state.placed ? [[legacyId, state.chairPosition]] : []));
+      const carriedId = state.carriedChairId ?? (state.carried ? legacyId : null);
+      carriedChair = chairs.find(chair => chair.id === carriedId) ?? null;
+      for (const chair of chairs) {
+        const position = dropped.get(chair.id);
+        if (chair === carriedChair) setChairState(chair, chair.home, true, false);
+        else if (position) setChairState(chair, new THREE.Vector3().fromArray(position), false, true);
+      }
+      for (const index of state.opened) {
+        opened.add(index);
+        spots[index].mesh.visible = false;
+      }
+      for (const [index, count] of state.racketCount) racketCount.set(index, count);
+      syncWire();
+    },
     update,
     reset,
     goHome,
@@ -810,35 +785,15 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
     alarm: () => alert(true),
     // 搜捕专用：不再守着西墙，跨校园 A* 追人 + 抓到即死。
     raid: (silent = true, raidSeconds = 0) => startRaid(silent, raidSeconds),
-    // 玩家按 G 把椅子扔了（game.js 的 dropHeldItem 调）。
-    // 必须同步这个模块的 carried，否则它会一直以为玩家还扛着椅子：
-    // 走到墙边按 F 会弹"椅子放好了"，可玩家手上根本没有。
-    //
-    // dropPos 是落点（玩家身前 0.8 米、y 取脚下地面高度）。**必须真的搬 mesh**：
-    // 第一版只把 carried 置 false，结果椅子 mesh 还停在食堂二楼原位、
-    // visible 仍是 false —— 玩家看到的是"扔下去之后椅子回了原位还隐身了"
-    // （用户报的就是这个）。pos 也要跟着走，否则回原位捡不到、扔的地方也捡不到。
-    dropChair(dropPos) {
-      if (!carried) return false;
-      carried = false;
-      if (dropPos) {
-        const delta = dropPos.clone().sub(chair.pos);
-        for (const mesh of chair.meshes) { mesh.position.add(delta); mesh.visible = true; }
-        chair.pos.copy(dropPos);
-      } else {
-        for (const mesh of chair.meshes) mesh.visible = true;
-      }
-      chair.taken = false;
-      return true;
-    },
+    dropChair,
     openObservationWindow() {
       if (mode !== 'patrolling' || raidT > 0) return false;
       observationWindow = 5;
       return true;
     },
-    getProgress: () => placed ? 1 : carried ? 0.5 : 0,
+    getProgress: () => chairAtWall() ? 1 : carriedChair ? 0.5 : 0,
     getState: () => ({
-      carried, placed, mode, wireOpened, teacher: teacher.position.toArray(),
+      carried: !!carriedChair, placed: chairAtWall(), mode, wireOpened, teacher: teacher.position.toArray(),
       pliersIndex, opened: [...opened], raidT,
     }),
   };

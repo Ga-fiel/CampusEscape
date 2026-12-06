@@ -284,6 +284,288 @@ export function setOfficeTeacherPose(group, pose) {
   group.userData.pose = pose;
 }
 
+export function buildDutyTeacher(scene, position) {
+  const group = buildTeacher(scene, { position, ink: INK.RED, skin: INK.ORANGE, fill: true, pants: true, bald: true });
+  group.name = 'duty-teacher';
+  const rig = teacherRigs.get(group);
+  rig.book.visible = false;
+  rig.chalk.visible = false;
+  rig.hips.position.y = 0.49;
+  for (let i = 0; i < 2; i += 1) {
+    rig.thighs[i].rotation.x = Math.PI / 2;
+    rig.shins[i].rotation.x = -Math.PI / 2;
+    rig.shins[i].scale.y = 1.10;
+    rig.arms[i].rotation.x = 1.30;
+    rig.forearms[i].rotation.x = 0.52;
+  }
+  const lanyard = makeInkMaterial({ ink: INK.BLACK, fill: true });
+  for (const side of [-1, 1]) {
+    const strap = new THREE.Mesh(new THREE.BoxGeometry(0.015, 0.23, 0.016), lanyard);
+    strap.position.set(side * 0.033, 0.442, -0.183);
+    strap.rotation.z = side * -0.28;
+    rig.torso.add(strap);
+  }
+  const badge = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.088, 0.018), makeInkMaterial({ ink: INK.BLACK, shadeBias: 0.28 }));
+  badge.position.set(0, 0.302, -0.197);
+  rig.torso.add(badge);
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.108, 0.023, 0.004), makeInkMaterial({ ink: INK.RED, fill: true }));
+  stripe.position.set(0, 0.021, -0.010);
+  badge.add(stripe);
+  const eye = rig.head.localToWorld(new THREE.Vector3(0, 0.035, -0.233));
+  function update(time) {
+    rig.head.rotation.x = -0.10 + Math.sin(time * 0.78) * 0.10;
+    rig.forearms[1].rotation.x = 0.52 + Math.sin(time * 1.7) * 0.065;
+  }
+  return { eye, update };
+}
+
+const dutyStyles = new Map([
+  ['giant', { scale: 1.42, width: 0.45, shoulder: 0.41, sleeve: 0.25, brush: [0.38, -0.74], tilt: [-0.27, 0.40], lowerGrip: 0.18, lean: -0.20 }],
+  ['monkey', { scale: 0.85, width: 0.44, shoulder: 0.28, sleeve: 0.15, brush: [-0.37, -0.46], tilt: [0.04, 0.14], lean: -0.07 }],
+  ['masked', { scale: 0.92, width: 0.50, shoulder: 0.31, sleeve: 0.16, brush: [0.48, -0.74], tilt: [-0.42, 0.41], lowerGrip: 0.18, lean: -0.16 }],
+]);
+
+function buildDutyStudentRig(group, style, pose) {
+  const dark = makeInkMaterial({ ink: INK.BLACK, fill: true });
+  const blue = makeInkMaterial({ ink: INK.BLUE, fill: true });
+  const green = makeInkMaterial({ ink: INK.GREEN, fill: true });
+  const gold = makeInkMaterial({ ink: INK.ORANGE, fill: true });
+  const skin = makeInkMaterial({ ink: INK.ORANGE, shadeBias: 0.12 });
+  const giant = style === 'giant';
+  const monkey = style === 'monkey';
+  const masked = style === 'masked';
+  const coat = giant ? green : monkey ? gold : masked ? dark : blue;
+  const face = giant ? green : skin;
+  const width = pose?.width ?? 0.43;
+  const sleeve = pose?.sleeve ?? 0.15;
+  const depth = giant ? 0.39 : 0.31;
+  const front = -depth / 2;
+  const upper = pose ? 0.34 : 0.30;
+  const lower = pose ? 0.32 : 0.29;
+  const joint = (parent, x, y) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(x, y, 0);
+    parent.add(pivot);
+    return pivot;
+  };
+  const box = (parent, material, x, y, z, w, h, d) => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+    mesh.position.set(x, y, z);
+    parent.add(mesh);
+    return mesh;
+  };
+
+  const hips = joint(group, 0, 0.90);
+  const torso = joint(hips, 0, 0);
+  const head = joint(torso, 0, 0.81);
+  box(torso, coat, 0, 0.29, 0, width, 0.59, depth);
+  box(hips, dark, 0, -0.012, 0, width - 0.04, 0.15, depth - 0.028);
+  box(torso, masked ? dark : face, 0, 0.605, 0, 0.19, 0.11, 0.18);
+  box(head, monkey ? dark : face, 0, 0, 0, giant ? 0.48 : 0.42, 0.40, 0.34);
+
+  const arms = [];
+  const forearms = [];
+  const thighs = [];
+  const shins = [];
+  for (const side of [-1, 1]) {
+    const arm = joint(torso, side * (pose?.shoulder ?? 0.265), pose ? 0.53 : 0.50);
+    const fore = joint(arm, 0, -upper);
+    arms.push(arm);
+    forearms.push(fore);
+    box(arm, coat, 0, -upper / 2, 0, sleeve, upper + 0.035, sleeve);
+    box(fore, coat, 0, -(lower - 0.035) / 2, 0, sleeve - 0.02, lower - 0.01, sleeve - 0.02);
+    if (monkey && side === 1) {
+      box(fore, face, 0, -lower + 0.049, 0, 0.093, 0.065, 0.093);
+      box(fore, face, 0, -lower - 0.011, -0.008, 0.11, 0.106, 0.106);
+    } else {
+      box(fore, masked ? dark : face, 0, -lower, 0, sleeve - 0.035, 0.11, sleeve - 0.035);
+    }
+    const leg = joint(hips, side * (giant ? 0.16 : 0.12), 0);
+    const shin = joint(leg, 0, -0.43);
+    thighs.push(leg);
+    shins.push(shin);
+    const legWidth = giant ? 0.26 : 0.197;
+    box(leg, dark, 0, -0.21, 0, legWidth, 0.45, depth - 0.08);
+    box(shin, dark, 0, -0.175, 0, legWidth - 0.018, 0.38, depth - 0.11);
+    box(shin, dark, 0, -0.40, -0.055, legWidth + 0.008, 0.14, depth + 0.015);
+  }
+
+  if (giant) {
+    // 叠出宽胸、收腰的台阶轮廓，再用凸起的方块勾出肌肉。
+    box(torso, green, 0, 0.31, 0, 0.59, 0.28, 0.43);
+    box(torso, green, 0, 0.47, 0, 0.77, 0.24, 0.47);
+    for (const [i, side] of [-1, 1].entries()) {
+      box(torso, green, side * 0.17, 0.45, -0.23, 0.31, 0.17, 0.10);
+      box(torso, green, side * 0.086, 0.24, -0.215, 0.148, 0.095, 0.065);
+      box(torso, green, side * 0.074, 0.13, -0.193, 0.13, 0.085, 0.065);
+      box(arms[i], green, 0, -0.068, 0, 0.29, 0.22, 0.28);
+      box(arms[i], green, 0, -0.206, -0.027, 0.24, 0.17, 0.25);
+    }
+    box(head, dark, 0, 0.192, 0.01, 0.49, 0.10, 0.36);
+    box(head, dark, -0.046, 0.257, 0.02, 0.36, 0.042, 0.29);
+    box(head, dark, -0.10, 0.14, -0.173, 0.24, 0.062, 0.031);
+    box(head, green, 0, -0.13, -0.159, 0.39, 0.13, 0.073);
+    for (const side of [-1, 1]) {
+      box(head, dark, side * 0.105, 0.071, -0.183, 0.13, 0.028, 0.024).rotation.z = side * 0.22;
+    }
+  } else if (monkey) {
+    const red = makeInkMaterial({ ink: INK.RED, fill: true });
+    box(torso, red, 0, 0.305, front, 0.078, 0.44, 0.038).rotation.z = -0.52;
+    box(torso, red, 0, 0.075, 0, width + 0.028, 0.085, depth + 0.025);
+    box(head, dark, -0.038, 0.228, 0.04, 0.33, 0.09, 0.29);
+    box(head, dark, 0.048, 0.286, 0.07, 0.19, 0.046, 0.19);
+    box(head, skin, 0, 0.025, -0.17, 0.31, 0.18, 0.040);
+    box(head, skin, 0, -0.095, -0.185, 0.214, 0.145, 0.064);
+    box(head, gold, 0, 0.151, 0, 0.436, 0.047, 0.36);
+    box(head, gold, 0, 0.176, -0.182, 0.054, 0.054, 0.026);
+    for (const side of [-1, 1]) {
+      box(head, gold, side * 0.242, -0.008, 0.005, 0.10, 0.13, 0.114);
+      box(head, skin, side * 0.255, -0.008, -0.054, 0.058, 0.080, 0.025);
+    }
+  } else if (masked) {
+    const olive = makeInkMaterial({ ink: INK.GREEN, shadeScale: 0.3, shadeBias: 0.02 });
+    box(head, dark, 0, 0.168, 0.011, 0.48, 0.16, 0.40);
+    box(head, dark, 0, 0.112, -0.16, 0.47, 0.044, 0.13);
+    box(head, dark, 0, -0.104, -0.158, 0.43, 0.19, 0.118);
+    box(head, olive, 0, -0.104, -0.221, 0.204, 0.095, 0.022);
+    box(torso, olive, 0, 0.315, front, 0.39, 0.42, 0.058);
+    for (const side of [-1, 1]) {
+      box(head, dark, side * 0.202, 0.018, 0.057, 0.069, 0.28, 0.27);
+      box(torso, olive, side * 0.144, 0.52, front + 0.016, 0.095, 0.12, 0.10);
+      box(torso, dark, side * 0.09, 0.25, front - 0.038, 0.14, 0.134, 0.058);
+    }
+  } else {
+    box(head, dark, 0, 0.186, 0.025, 0.44, 0.115, 0.36);
+    box(head, dark, -0.094, 0.128, -0.171, 0.25, 0.069, 0.038);
+  }
+  for (const side of [-1, 1]) {
+    box(head, dark, side * 0.087, 0.027, monkey ? -0.193 : -0.178, 0.038, 0.046, 0.017);
+  }
+  if (!masked) {
+    box(head, dark, 0, -0.096, monkey ? -0.219 : giant ? -0.200 : -0.178, 0.084, 0.017, 0.014);
+  }
+  return { hips, torso, head, arms, forearms, thighs, shins, upper, lower };
+}
+
+export function buildDutyStudent(scene, position, rotationY, broom, style) {
+  const pose = dutyStyles.get(style);
+  const group = new THREE.Group();
+  group.name = 'duty-student';
+  if (position) group.position.copy(position);
+  group.rotation.y = rotationY ?? 0;
+  group.scale.setScalar(pose?.scale ?? 0.84);
+  const rig = buildDutyStudentRig(group, style, pose);
+  scene.add(group);
+  const hand = new THREE.Vector3();
+  const elbow = new THREE.Vector3();
+  const elbowOut = new THREE.Vector3();
+  const toHand = new THREE.Vector3();
+  const down = new THREE.Vector3(0, -1, 0);
+  const inverseArm = new THREE.Quaternion();
+  const { upper, lower } = rig;
+
+  function reachFor(i) {
+    const arm = rig.arms[i];
+    const fore = rig.forearms[i];
+    rig.torso.worldToLocal(hand);
+    toHand.subVectors(hand, arm.position);
+    const distance = toHand.length();
+    toHand.divideScalar(distance);
+    // 两段定长，肘弯朝身体外侧，手心随杆移动。
+    const reach = THREE.MathUtils.clamp(distance, upper - lower + 0.001, upper + lower - 0.001);
+    const along = (upper * upper - lower * lower + reach * reach) / (2 * reach);
+    elbowOut.set(i === 0 ? -1 : 1, -0.65, 0.1);
+    elbowOut.addScaledVector(toHand, -elbowOut.dot(toHand)).normalize();
+    elbow.copy(toHand).multiplyScalar(along).addScaledVector(elbowOut, Math.sqrt(upper * upper - along * along));
+    arm.quaternion.setFromUnitVectors(down, elbow.normalize());
+    hand.sub(arm.position).applyQuaternion(inverseArm.copy(arm.quaternion).invert()).sub(fore.position);
+    fore.quaternion.setFromUnitVectors(down, hand.normalize());
+  }
+
+  if (pose) {
+    group.add(broom);
+    const shaft = new THREE.Vector3();
+    const up = new THREE.Vector3(0, 1, 0);
+    const grip = broom.userData.gripHeight;
+    const brushAcross = new THREE.Vector3();
+    const brushDepth = new THREE.Vector3();
+    const brushFrame = new THREE.Matrix4();
+
+    function hold(i, height) {
+      hand.copy(broom.position).addScaledVector(shaft, height);
+      group.localToWorld(hand);
+      reachFor(i);
+    }
+
+    function update(time, action) {
+      const sweep = action === 'sweep';
+      const stroke = Math.sin(time * 2.8);
+      const travel = -stroke * (sweep ? (pose.lowerGrip ? 0.12 : 0.04) : 0.025);
+      rig.torso.rotation.set(pose.lean + Math.cos(time * 2.8) * 0.018, travel * 0.42, 0);
+      rig.head.rotation.x = style === 'monkey' ? -0.04 : 0.14;
+      rig.head.rotation.y = travel * 0.34;
+      broom.position.set(pose.brush[0] + travel, 0.004, pose.brush[1] + Math.cos(time * 2.8) * 0.027);
+      shaft.set(pose.tilt[0] - travel * 0.55, 1, pose.tilt[1]).normalize();
+      brushAcross.crossVectors(up, shaft).normalize();
+      brushDepth.crossVectors(brushAcross, shaft);
+      broom.quaternion.setFromRotationMatrix(brushFrame.makeBasis(brushAcross, shaft, brushDepth));
+      hold(0, grip);
+      if (pose.lowerGrip) {
+        hold(1, grip - pose.lowerGrip);
+      } else {
+        rig.arms[1].rotation.set(-0.15, 0, 0.12);
+        rig.forearms[1].rotation.set(0.42, 0, -0.09);
+      }
+    }
+    update(0);
+    return { group, update };
+  }
+
+  const home = group.position.clone();
+  const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(group.quaternion);
+  const right = new THREE.Vector3(1, 0, 0).applyQuaternion(group.quaternion);
+  const gripPosition = new THREE.Vector3();
+  const workingPosition = new THREE.Vector3();
+  const idleHand = new THREE.Vector3();
+  function update(time, action, actionTime, liftBroom) {
+    const lifting = action === 'lift';
+    const approach = THREE.MathUtils.smoothstep(actionTime, 0, 0.28);
+    const rise = THREE.MathUtils.smoothstep(actionTime, 0.28, 0.72);
+    const retreat = THREE.MathUtils.smoothstep(actionTime, 0.78, 1);
+    const bend = lifting ? approach * (1 - rise) : 0;
+    const recoil = action === 'stumble' ? Math.sin(Math.PI * actionTime / 1.05) : 0;
+    const knee = bend * 1.15;
+    rig.hips.position.y = 0.07 + 0.83 * Math.cos(knee);
+    for (let i = 0; i < rig.thighs.length; i++) {
+      const stride = lifting ? Math.sin(actionTime * 37 + i * Math.PI) *
+        (Math.sin(Math.PI * approach) + Math.sin(Math.PI * retreat)) * 0.27 : 0;
+      rig.thighs[i].rotation.x = knee + stride;
+      rig.shins[i].rotation.x = -2 * knee - Math.max(0, -stride);
+    }
+    group.position.copy(home);
+    if (lifting) {
+      liftBroom.localToWorld(gripPosition.set(0, 0.89, 0));
+      group.parent.worldToLocal(workingPosition.copy(gripPosition));
+      workingPosition.y = home.y;
+      workingPosition.addScaledVector(forward, -0.34 - bend * 0.22).addScaledVector(right, -0.21);
+      group.position.lerp(workingPosition, approach * (1 - retreat));
+    }
+    rig.torso.rotation.set(-0.04 - bend * 1.19 + recoil * 0.24, Math.sin(time * 1.65) * 0.035, 0);
+    rig.head.rotation.x = 0.12 + bend * 0.22 - recoil * 0.25;
+    rig.arms[0].rotation.set(0.12 + bend * 0.45 + recoil * 0.72, 0, -0.12 - recoil * 0.22);
+    rig.forearms[0].rotation.set(0.25 + recoil * 0.45, 0, 0);
+    rig.arms[1].rotation.set(0.08 + recoil * 0.72, 0, 0.14 + recoil * 0.22);
+    rig.forearms[1].rotation.set(0.20 + recoil * 0.45, 0, 0);
+    if (lifting) {
+      const grasp = approach * (1 - retreat);
+      rig.forearms[1].localToWorld(idleHand.set(0, -lower, 0));
+      hand.lerpVectors(idleHand, gripPosition, grasp);
+      reachFor(1);
+    }
+  }
+  return { group, update };
+}
+
 export function buildGateGuard(scene, { position, rotationY = 0 }) {
   const group = new THREE.Group();
   const uniform = makeInkMaterial({ ink: INK.BLUE, fill: true });

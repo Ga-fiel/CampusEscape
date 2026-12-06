@@ -41,9 +41,8 @@ const WH = BASE_H + CAP + BAR_H + SPEAR_H;   // 总高 ≈ 3.27
 
 const GATE = { x1: -12, x2: 2 };                        // 南墙大门缺口
 const HOLE = { x1: -60, x2: -50, h: 0.95 };             // 北墙狗洞（钻过去要蹲）
-// 西墙"栏杆坏了"的那一段：砖基和其它段一样高（1.0m + 压顶），
-// 能翻过去纯粹是因为上面没有铁栏杆挡着 —— 但墙头还有一米多，得去食堂后厨搬把椅子垫脚
-const LOW = { z1: 30, z2: 44 };
+// 西墙无栏杆段的压顶高 1.24 米，高于地面跳跃峰值，低于踩椅子后的跳跃峰值。
+const LOW = { z1: 30, z2: 44, baseH: 1.10 };
 
 // ---------------- 各功能区 ----------------
 const CANTEEN = { x1: -66, x2: -38, z1: 2, z2: 34, h: 7.4 };    // 食堂（28 × 32，两层通高 7.4）
@@ -71,11 +70,21 @@ export function buildCampus(scene, world, random = Math.random) {
 
   const pickups = [];
   const interactables = [];
-  // 后厨那扇门要交给食堂阿姨的 A* 用（她自己推门进后厨），
-  // 所以在块外留个引用 —— 块内 const 出了作用域就拿不到了。
-  let canteenKitchenDoor = null;
-  // 可以钻进去躲的垃圾桶（用户要求：学校各处放几个，每个只能用一次）。
-  // 块内 push，块外 return 出去给 game.js 用。
+
+  function canteenChair(id, x, y, z, parts, homeBack = false) {
+    const mesh = new THREE.Group();
+    for (const [px, py, pz, w, h, d, ink] of parts) {
+      mesh.add(box(px, py, pz, w, h, d, { dynamic: true, noCollide: true, ink }).mesh);
+    }
+    mesh.position.set(x, y, z);
+    scene.add(mesh);
+    const [, seatY, , width, seatThickness, depth] = parts[0];
+    const [, backY, backZ, backWidth, backHeight, backDepth] = parts[1];
+    const homeCollider = homeBack ? collider(x, y + backY, z + backZ, backWidth, backHeight, backDepth) : null;
+    pickups.push({ id, name: '椅子', pos: mesh.position, home: mesh.position.clone(), mesh,
+      width, depth, seatHeight: seatY + seatThickness, height: backY + backHeight,
+      homeCollider, collider: homeCollider, taken: false, dropped: false });
+  }
   const hideBins = [];
   const sports = {
     basketball: { bounds: COURT, spawn: new THREE.Vector3(37.05, 0.18, 13.49), hoops: [] },
@@ -190,9 +199,9 @@ export function buildCampus(scene, world, random = Math.random) {
   fence(WALL.x1, GATE.x1, WALL.z2, 'x');
   fence(GATE.x2, WALL.x2, WALL.z2, 'x');
 
-  // ---- 西墙：中间一段的尖刺（铁栏杆）坏了 —— 砖基和别处一样高，只是上面空着 ----
+  // ---- 西墙：中间一段的尖刺（铁栏杆）坏了 ----
   fence(WALL.z1, LOW.z1, WALL.x1, 'z');
-  fence(LOW.z1, LOW.z2, WALL.x1, 'z', { noRail: true });   // 栏杆缺失段
+  fence(LOW.z1, LOW.z2, WALL.x1, 'z', { noRail: true, baseH: LOW.baseH });
   fence(LOW.z2, WALL.z2, WALL.x1, 'z');
   // 断口处的细节：两端的栏杆被拧断，留下几截歪斜的残杆 + 掉在地上的一段栏杆
   {
@@ -536,7 +545,6 @@ export function buildCampus(scene, world, random = Math.random) {
       },
     };
     interactables.push(kitchenDoor);
-    canteenKitchenDoor = kitchenDoor;
     // 规划时要能认出"这是门"：npc-navigation 的 column() 只看 collider.data.door。
     door.collider.data.door = kitchenDoor;
     // 每个窗口：不锈钢台面（出檐）+ 台下挡板 + 窗口里的菜盆
@@ -616,17 +624,16 @@ export function buildCampus(scene, world, random = Math.random) {
           for (let c = 0; c < 2; c++) {
             const chx = tx - 1.15 + c * 2.3;
             const chz = tz + sz * 0.92;
-            const chair = box(chx, GY + 0.43, chz, 0.52, 0.08, 0.50,
-              { dynamic: true, noCollide: true, ink: INK.ORANGE });
-            const position = new THREE.Vector3(chx, GY + 0.05, chz);
-            interactables.push({ id: `canteen-seat-${i}-${j}-${sz}-${c}`, type: 'seat', label: '坐下', mesh: chair.mesh,
-              interact(player) { player.sitAt(position, sz > 0 ? 0 : Math.PI); } });
-            box(chx, GY + 0.50, chz + sz * 0.22, 0.52, 0.48, 0.07, { ink: INK.ORANGE });
+            const parts = [
+              [0, 0.43, 0, 0.52, 0.08, 0.50, INK.ORANGE],
+              [0, 0.50, sz * 0.22, 0.52, 0.48, 0.07, INK.ORANGE],
+            ];
             for (const lx of [-1, 1]) {
               for (const lz of [-1, 1]) {
-                box(chx + lx * 0.20, GY, chz + lz * 0.19, 0.045, 0.43, 0.045, { noCollide: true, ink: INK.BLACK });
+                parts.push([lx * 0.20, 0, lz * 0.19, 0.045, 0.43, 0.045, INK.BLACK]);
               }
             }
+            canteenChair(`canteen-chair-1-${i}-${j}-${sz}-${c}`, chx, GY, chz, parts, true);
           }
         }
       }
@@ -693,13 +700,16 @@ export function buildCampus(scene, world, random = Math.random) {
           for (let c = 0; c < 2; c++) {
             const chx = tx - 1.05 + c * 2.1;
             const chz = tz + sz * 0.88;
-            box(chx, y2 + 0.42, chz, 0.5, 0.08, 0.48, { noCollide: true, ink: INK.ORANGE });
-            box(chx, y2 + 0.5, chz + sz * 0.265, 0.5, 0.44, 0.07, { noCollide: true, ink: INK.ORANGE });
+            const parts = [
+              [0, 0.42, 0, 0.5, 0.08, 0.48, INK.ORANGE],
+              [0, 0.50, sz * 0.265, 0.5, 0.44, 0.07, INK.ORANGE],
+            ];
             for (const lx of [-1, 1]) {
               for (const lz of [-1, 1]) {
-                box(chx + lx * 0.19, y2, chz + lz * 0.19, 0.05, 0.42, 0.05, { noCollide: true, ink: INK.BLACK });
+                parts.push([lx * 0.19, 0, lz * 0.19, 0.05, 0.42, 0.05, INK.BLACK]);
               }
             }
+            canteenChair(`canteen-chair-2-${i}-${j}-${sz}-${c}`, chx, y2, chz, parts);
           }
         }
       }
@@ -2382,45 +2392,21 @@ export function buildCampus(scene, world, random = Math.random) {
     });
   }
 
-  // 椅子：食堂【二楼杂物间】里那把"因为松动被废弃"的椅子（翻西墙垫脚用）
-  // 为什么非得是这一把：一楼大厅满地都是椅子，但那些都焊死在桌边、不能搬；
-  // 只有杂物间这把螺丝松了、被扔在废纸堆里，才解释得通"为什么只能拿它"。
-  const chairPos = new THREE.Vector3(CANTEEN.x2 - 6.4, CANTEEN_Y2, CANTEEN.z1 + 12.4);
+  // 食堂二楼杂物间的旧椅子。
   {
-    const cx = chairPos.x, cz = chairPos.z;
-    const cy = chairPos.y;           // 二楼地面（CANTEEN_Y2 = 3.55），不是 GY
-    // 坑：box() 的 y 是底面。上一版靠背放在 cz-0.27、座面宽 0.62 ——
-    // 靠背整个落在座面 z 范围内，看着像"从座面中间长出来一块板"，
-    // 加上腿比座面窄一圈，就成了截图里那种错位重合。
-    // 现在：座面 0.5×0.5，靠背贴在座面后沿【外侧】，四条腿内缩，再加四根横撑。
-    const SW2 = 0.5;                 // 座面边长
-    const SH2 = 0.36;                // 座面底面离地高（腿高）
-    const STH = 0.09;                // 座面厚
     const parts = [
-      // [x, y, z, w, h, d, ink]
-      [cx, cy + SH2, cz, SW2, STH, SW2, INK.ORANGE],                             // 座面
-      [cx, cy + SH2 + STH, cz - SW2 / 2 - 0.03, SW2, 0.52, 0.06, INK.ORANGE],    // 靠背（后沿外侧）
+      [0, 0.36, 0, 0.5, 0.09, 0.5, INK.ORANGE],
+      [0, 0.45, -0.28, 0.5, 0.52, 0.06, INK.ORANGE],
     ];
-    // 四条腿（内缩 0.05，比座面窄一圈）。有一条腿短一截 —— 就是它松动的原因。
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
-        const legH = (sx === 1 && sz === -1) ? SH2 - 0.06 : SH2;
-        parts.push([cx + sx * (SW2 / 2 - 0.05), cy, cz + sz * (SW2 / 2 - 0.05), 0.06, legH, 0.06, INK.BLACK]);
+        const legH = (sx === 1 && sz === -1) ? 0.30 : 0.36;
+        parts.push([sx * 0.20, 0, sz * 0.20, 0.06, legH, 0.06, INK.BLACK]);
       }
+      parts.push([sx * 0.20, 0.12, 0, 0.045, 0.05, 0.36, INK.BLACK]);
+      parts.push([0, 0.12, sx * 0.20, 0.36, 0.05, 0.045, INK.BLACK]);
     }
-    // 横撑：左右两根（沿 z）+ 前后两根（沿 x），离地 0.12
-    for (const sx of [-1, 1]) {
-      parts.push([cx + sx * (SW2 / 2 - 0.05), cy + 0.12, cz, 0.045, 0.05, SW2 - 0.14, INK.BLACK]);
-    }
-    for (const sz of [-1, 1]) {
-      parts.push([cx, cy + 0.12, cz + sz * (SW2 / 2 - 0.05), SW2 - 0.14, 0.05, 0.045, INK.BLACK]);
-    }
-    const meshes = [];
-    for (const [px, py, pz, pw, ph, pd, ink] of parts) {
-      const r = box(px, py, pz, pw, ph, pd, { dynamic: true, noCollide: true, ink });
-      if (r && r.mesh) meshes.push(r.mesh);
-    }
-    pickups.push({ name: '椅子', pos: chairPos.clone(), mesh: meshes[0], meshes, taken: false });
+    canteenChair('backwall-chair-pickup', CANTEEN.x2 - 6.4, CANTEEN_Y2, CANTEEN.z1 + 12.4, parts);
   }
   // 杂物间墙上贴的一张便条，解释这把椅子的来历（也是给玩家的提示）
   {
@@ -2429,16 +2415,13 @@ export function buildCampus(scene, world, random = Math.random) {
   }
 
   // ================================================================
-  //  可以钻进去躲的垃圾桶（用户 m04233 / m04328）
-  //  · 桶身有碰撞，站着进不去，只能按 F 钻；
-  //  · 钻进去以后人不能动，视角只留正面一条横缝（player.js 的 hiddenIn 分支）；
-  //  · 每个桶只能用一次：用过之后桶盖掀开、再按 F 只提示"已经躲过了"（game.js 记账）。
+  //  躲藏用垃圾桶：桶内可以缓慢移动，踢倒后可当作垫脚物。
   // ================================================================
   {
     const BIN_W = 0.78, BIN_D = 0.68, BIN_H = 1.15;
     const BIN_EYE = 0.92;   // 观察缝的高度，也是桶内视点高度
     // yaw 是躲进去以后朝哪边看，桶的观察缝开在这一面。
-    // 注意 box() 不支持旋转，所以桶一律轴对齐，yaw 只取 0 / ±π/2 / π。
+    // 桶身与翻倒后的碰撞都保持轴对齐，yaw 只取 0 / ±π/2 / π。
     const spots = [
       { x: 104.0, z: 72.4, yaw: 0, name: '器材室后面' },              // 器材室南墙外那条窄带
       { x: -36.2, z: 20.0, yaw: Math.PI / 2, name: '食堂东侧' },
@@ -2448,54 +2431,111 @@ export function buildCampus(scene, world, random = Math.random) {
       // 现在放在门洞东侧 1.8 米（x = -52.6，门洞东缘 -54.4 再往东），
       // 出门右手边、贴着墙，不再挡路。
       { x: -52.6, z: 53.2, yaw: Math.PI, name: '小卖部门口' },
-      { x: 54.6, z: 44.0, yaw: -Math.PI / 2, name: '操场西侧' },
+      { x: 53.85, y: PY, z: 44.0, yaw: Math.PI / 2, name: '操场西侧' },  // 避开 x = 54.6 的围栏
     ];
     for (let i = 0; i < spots.length; i++) {
       const s = spots[i];
-      const shell = box(s.x, GY, s.z, BIN_W, BIN_H, BIN_D, { dynamic: true, ink: INK.BLUE });
-      // 桶盖
-      box(s.x, GY + BIN_H, s.z, BIN_W + 0.09, 0.08, BIN_D + 0.09, { noCollide: true, ink: INK.BLACK });
-      // 两道桶箍
+      const y = s.y ?? GY;
+      const { mesh, collider: bounds } = box(s.x, y, s.z, BIN_W, BIN_H, BIN_D, { dynamic: true, ink: INK.BLUE });
+      function detail(x, bottom, z, w, h, d) {
+        const part = box(x, bottom, z, w, h, d, { dynamic: true, noCollide: true, ink: INK.BLACK }).mesh;
+        part.position.sub(mesh.position);
+        mesh.add(part);
+      }
+      detail(s.x, y + BIN_H, s.z, BIN_W + 0.09, 0.08, BIN_D + 0.09);
       for (const t of [0.34, 0.72]) {
-        box(s.x, GY + t * BIN_H, s.z, BIN_W + 0.03, 0.05, BIN_D + 0.03, { noCollide: true, ink: INK.BLACK });
+        detail(s.x, y + t * BIN_H, s.z, BIN_W + 0.03, 0.05, BIN_D + 0.03);
       }
-      // 正面那条观察缝（贴外表面，纯视觉；桶内视点就压在这个高度）
-      const gapY = GY + BIN_EYE - 0.045;
-      if (Math.abs(s.yaw) < 0.01) {
-        box(s.x, gapY, s.z - BIN_D / 2 - 0.012, BIN_W * 0.62, 0.09, 0.024, { noCollide: true, ink: INK.BLACK });
-      } else if (Math.abs(s.yaw - Math.PI) < 0.01) {
-        box(s.x, gapY, s.z + BIN_D / 2 + 0.012, BIN_W * 0.62, 0.09, 0.024, { noCollide: true, ink: INK.BLACK });
-      } else if (s.yaw > 0) {
-        box(s.x - BIN_W / 2 - 0.012, gapY, s.z, 0.024, 0.09, BIN_D * 0.62, { noCollide: true, ink: INK.BLACK });
-      } else {
-        box(s.x + BIN_W / 2 + 0.012, gapY, s.z, 0.024, 0.09, BIN_D * 0.62, { noCollide: true, ink: INK.BLACK });
+      const frontX = -Math.round(Math.sin(s.yaw)), frontZ = -Math.round(Math.cos(s.yaw));
+      detail(s.x + frontX * (BIN_W / 2 + 0.012), y + BIN_EYE - 0.045,
+        s.z + frontZ * (BIN_D / 2 + 0.012), frontX ? 0.024 : BIN_W * 0.62,
+        0.09, frontZ ? 0.024 : BIN_D * 0.62);
+      const marker = box(s.x, y + BIN_H + 1.3, s.z, 0.36, 0.36, 0.36,
+        { dynamic: true, noCollide: true, ink: INK.ORANGE, fill: true }).mesh;
+      marker.visible = false;
+
+      // 在浅路沿上随地面微调高度，同时保留桶身阻挡和 NPC 射线遮挡。
+      function place(x, z, w, h, d, playerBody) {
+        const min = { x: x - w / 2, y: bin.y - 0.14, z: z - d / 2 };
+        const max = { x: x + w / 2, y: bin.y + h + 0.14, z: z + d / 2 };
+        const nearby = world.query(min, max);
+        let floor = -Infinity;
+        for (const other of nearby) {
+          if (other !== bounds && other.max.y <= bin.y + 0.14) floor = Math.max(floor, other.max.y);
+        }
+        if (floor === -Infinity || nearby.some(other => other !== bounds &&
+          other.max.y > floor + 0.0001 && other.min.y < floor + h)) return false;
+        if (playerBody) {
+          const { pos, halfW, height } = playerBody;
+          if (pos.x + halfW > min.x && pos.x - halfW < max.x && pos.z + halfW > min.z &&
+            pos.z - halfW < max.z && pos.y + height > floor && pos.y < floor + h) return false;
+        }
+        min.y = floor;
+        max.y = floor + h;
+        const crossedCell = ['x', 'z'].some(axis =>
+          Math.floor(min[axis] / world.cell) !== Math.floor(bounds.min[axis] / world.cell) ||
+          Math.floor(max[axis] / world.cell) !== Math.floor(bounds.max[axis] / world.cell));
+        Object.assign(bounds.min, min);
+        Object.assign(bounds.max, max);
+        if (crossedCell) world.finalize();
+        Object.assign(bin, { x, y: floor, z });
+        mesh.position.set(x, floor + h / 2, z);
+        marker.position.x = x;
+        marker.position.z = z;
+        return true;
       }
-      // 搜捕期间浮在桶顶的标记（荧光橙实心块，平时 visible = false，game.js 控制）
-      const marker = box(s.x, GY + BIN_H + 1.3, s.z, 0.36, 0.36, 0.36,
-        { dynamic: true, noCollide: true, ink: INK.ORANGE, fill: true });
-      marker.mesh.visible = false;
+
       const bin = {
         id: `hide-bin-${i}`, name: s.name,
-        x: s.x, y: GY, z: s.z, yaw: s.yaw, eyeY: BIN_EYE,
-        used: false, occupied: false, mesh: shell.mesh, marker: marker.mesh,
+        x: s.x, y, z: s.z, yaw: s.yaw, eyeY: BIN_EYE,
+        tipped: false, occupied: false, mesh, marker, collider: bounds,
+        move(dx, dz) {
+          if (!bin.occupied || bin.tipped) return;
+          if (dx) place(bin.x + dx, bin.z, BIN_W, BIN_H, BIN_D);
+          if (dz) place(bin.x, bin.z + dz, BIN_W, BIN_H, BIN_D);
+        },
+        kick(player) {
+          if (bin.tipped || bin.occupied || player.hiddenIn || player.sitting || player.climbing) return false;
+          const p = player.body.pos;
+          if (Math.abs(p.y - bin.y) > 1.2 || Math.hypot(p.x - bin.x, p.z - bin.z) > 2.5 ||
+            !world.hasLineOfSight({ x: p.x, y: p.y + 0.45, z: p.z },
+              { x: bin.x, y: bin.y + 0.45, z: bin.z }, other => other === bounds)) return false;
+          const dx = bin.x - p.x, dz = bin.z - p.z;
+          const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+          dirs.sort(([ax, az], [bx, bz]) => (bx - ax) * dx + (bz - az) * dz);
+          for (const [sx, sz] of dirs) {
+            const height = sx ? BIN_W : BIN_D;
+            const shift = (BIN_H - height) / 2;
+            if (!place(bin.x + sx * shift, bin.z + sz * shift, sx ? BIN_H : BIN_W, height,
+              sz ? BIN_H : BIN_D, player.body)) continue;
+            mesh.rotation.set(sz * Math.PI / 2, 0, -sx * Math.PI / 2);
+            bin.tipped = true;
+            marker.visible = false;
+            return true;
+          }
+          return false;
+        },
       };
+      function canReach(player) {
+        const center = { x: bin.x, y: bin.y + BIN_EYE, z: bin.z };
+        return world.hasLineOfSight(player.eye, center, other => other === bounds);
+      }
       hideBins.push(bin);
       interactables.push({
         id: bin.id,
         type: 'bin',
         bin,
-        mesh: shell.mesh,
-        // label 要动态：躲在里面时要给"爬出来"，用过的桶要让玩家知道不能用了。
-        // bin.occupied 由 game.js 维护（campus 这边拿不到 player）。
+        mesh,
+        collider: bounds,
+        canInteract: () => !bin.tipped,
         get label() {
-          if (bin.occupied) return `从垃圾桶里爬出来（${s.name}）`;
-          return bin.used ? `垃圾桶（${s.name}）· 已经躲过了` : `躲进垃圾桶（${s.name}）`;
+          return bin.occupied ? `从垃圾桶里爬出来（${s.name}）` : `躲进垃圾桶（${s.name}） · Q 踢倒`;
         },
         isNearby(player) {
+          if (player.hiddenIn === bin) return true;
           const p = player.body.pos;
-          // 注意这里不判 used：玩家正躲在桶里时距离是 0，判 used 就再也拿不到
-          // target，F 键失效、人出不来了。used 的判断放在 game.js 的按 F 分支里。
-          return Math.abs(p.y - GY) < 1.2 && Math.hypot(p.x - s.x, p.z - s.z) < 1.5;
+          return !bin.tipped && !bin.occupied && Math.abs(p.y - bin.y) < 1.2 &&
+            Math.hypot(p.x - bin.x, p.z - bin.z) < 1.5 && canReach(player);
         },
         interact() { return true; },
       });
@@ -2518,6 +2558,7 @@ export function buildCampus(scene, world, random = Math.random) {
     holeSpot: new THREE.Vector3((HOLE.x1 + HOLE.x2) / 2, GY + 0.05, WALL.z1 + 1.2),
     // 翻墙点：站在砖基东侧（校园内）
     lowWallSpot: new THREE.Vector3(WALL.x1 + 1.5, GY + 0.05, (LOW.z1 + LOW.z2) / 2),
+    lowWallTop: GY + LOW.baseH + CAP,
     // 翻过去之后落在墙外
     lowWallOut: new THREE.Vector3(WALL.x1 - 1.6, GY + 0.05, (LOW.z1 + LOW.z2) / 2),
     hillTop: new THREE.Vector3(HILL.x1 + 4.0, GY + 0.05, (HILL.z1 + HILL.z2) / 2),
@@ -2560,8 +2601,6 @@ export function buildCampus(scene, world, random = Math.random) {
     pickups,
     searchSpots,
     bounds: level.bounds,
-    // 食堂后厨门：食堂阿姨的寻路要用（npc-navigation 会自己推开它）。
-    canteenKitchenDoor,
     npcs: [],
   };
 }

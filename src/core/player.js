@@ -24,9 +24,10 @@ const CARRY_SLOW = 0.62;
 const JUMP_NOISE = 14;
 const JUMP_NOISE_TAKEOFF = 0.5;  // 起跳这一声持续多久（一次跳跃全程约 0.58 秒）
 const JUMP_NOISE_LAND = 0.35;    // 落地这一声
-// 躲在垃圾桶里时的视角限制：左右各 0.62 弧度（≈35°），上下只留一条缝。
+// 桶内可水平环视，上下视角仍限制在观察缝附近。
 const BIN_PITCH_UP = 0.16;
 const BIN_PITCH_DOWN = 0.10;
+const BIN_SPEED = 0.85;
 
 export class Player {
   constructor(camera, world, start) {
@@ -55,7 +56,7 @@ export class Player {
     // 躲进垃圾桶里时记下桶的数据（见 enterBin）。null = 没躲。
     this.hiddenIn = null;
     // 站在体育课队伍里时的钉子：{ x, y, z, yaw }。null = 没站队。
-    // 和 hiddenIn 分开是因为两者语义不同：桶里完全不能动，队伍里允许小幅挪。
+    // 站队限制站位，躲藏时由垃圾桶的碰撞决定可移动范围。
     this.pinned = null;
     // 站队时按住方向键想走的累计时间（超过 0.4 秒就放开钉子）。
     this.escapeT = 0;
@@ -69,36 +70,56 @@ export class Player {
     this.hitClassroomDesk = false;
   }
 
-  // 钻进垃圾桶：位置锁死在桶里，只允许小幅转头 —— 用户要的"通过一条缝观察外面"。
-  // 移动/跳跃/蹲全部不响应，要出来只能再按一次 F（game.js 那边判）。
   enterBin(bin) {
-    if (this.climbing || this.sitting) return false;
+    if (this.hiddenIn || this.climbing || this.sitting || bin.tipped || bin.occupied) return false;
     this.hiddenIn = bin;
+    bin.occupied = true;
+    this.pinned = null;
+    this.escapeT = 0;
     this.body.pos.set(bin.x, bin.y, bin.z);
     this.body.vel.set(0, 0, 0);
     this.body.height = CROUCH_H;
+    this.body.onGround = true;
     this.crouching = true;
     this.eyeH = bin.eyeY;
     this.yaw = bin.yaw;
     this.pitch = 0;
     this.bobT = 0;
     this.jumpBuf = 0;
+    this.jumpNoiseT = 0;
+    this.wasAirborne = false;
     return true;
   }
 
-  // 从桶里出来：落到桶前面 0.9 米，恢复站立。
   leaveBin() {
     const bin = this.hiddenIn;
     if (!bin) return false;
-    this.hiddenIn = null;
-    this.crouching = false;
-    this.body.height = STAND_H;
-    this.eyeH = EYE_STAND;
-    // 朝向的"前方"是 (-sin, -cos) —— 出桶往正前方挪，不是往背后挪。
-    // （第一版写成 +sin/+cos，桶贴着南墙时人直接被放到墙里。）
-    this.body.pos.set(bin.x - Math.sin(bin.yaw) * 0.9, bin.y, bin.z - Math.cos(bin.yaw) * 0.9);
-    this.body.vel.set(0, 0, 0);
-    return true;
+    const b = this.body;
+    const origin = new THREE.Vector3(bin.x, bin.y + EYE_CROUCH, bin.z);
+    const exit = origin.clone();
+    const probe = { pos: exit, halfW: b.halfW, height: STAND_H };
+    // 优先从桶正面出来，被挡时尝试两侧和背面。
+    for (const offset of [0, Math.PI / 2, -Math.PI / 2, Math.PI]) {
+      const yaw = bin.yaw + offset;
+      exit.set(bin.x - Math.sin(yaw) * 0.9, bin.y + EYE_CROUCH, bin.z - Math.cos(yaw) * 0.9);
+      if (!this.world.hasLineOfSight(origin, exit, box => box === bin.collider)) continue;
+      exit.y = bin.y;
+      probe.height = STAND_H;
+      if (this.world.overlapsBody(probe)) {
+        probe.height = CROUCH_H;
+        if (this.world.overlapsBody(probe)) continue;
+      }
+      bin.occupied = false;
+      this.hiddenIn = null;
+      this.crouching = probe.height === CROUCH_H;
+      b.height = probe.height;
+      this.eyeH = this.crouching ? EYE_CROUCH : EYE_STAND;
+      b.pos.copy(exit);
+      b.vel.set(0, 0, 0);
+      b.onGround = false;
+      return true;
+    }
+    return false;
   }
 
   climbTo(destination, clearance = 0.45, duration = 0.55) {
@@ -134,6 +155,7 @@ export class Player {
     this.climbing = null;
     this.sitting = false;
     this.seatExit = null;
+    if (this.hiddenIn) this.hiddenIn.occupied = false;
     this.hiddenIn = null;
     this.pinned = null;
     // 传送会清掉跳跃动静 —— 否则传送后残留的 14 米噪声会让远处的 NPC
@@ -163,9 +185,7 @@ export class Player {
   // 注意用实际速度判，不是按键：贴墙走不动的时候也不该发出脚步声，
   // 否则玩家会听到"我没动但他回头了"。
   get noiseRadius() {
-    // 躲在垃圾桶里完全不发声。桶内分支在 update() 里提前 return，
-    // jumpNoiseT 不会在那里递减 —— 不特判的话"跳一下立刻钻进桶"会残留 14 米噪声，
-    // 表现为人已经躲好了、外面的老师还在朝桶走。
+    // 桶内缓慢移动仍属于躲藏，不产生脚步声。
     if (this.hiddenIn) return 0;
     // 跳跃的动静优先于脚步声：起跳 / 落地那一瞬间即使水平速度是 0 也算很响。
     // 用户 (m11642)：「边跑边跳老师听不到，跳跃加声音，比跑步还大声」。
@@ -198,16 +218,21 @@ export class Player {
       return;
     }
 
-    // ---- 躲在垃圾桶里：人不能动，但视角可以自由环视 ----
-    // 水平方向完全放开（用户要"能拉 360 度"）；上下仍夹在缝口那一条上，
-    // 抬头看不到桶盖、低头看不到自己脚，保留"只从缝里往外看"的观感。
-    // 不做 CSS 遮罩是因为这个渲染器只按 ink id 上色、没有透明通道。
+    // 方向键按相机朝向移动，斜向输入保持同样移速。
+    const forward = Number(!!input.forward) - Number(!!input.back);
+    const right = Number(!!input.right) - Number(!!input.left);
+    const sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);
+    const length = Math.hypot(forward, right) || 1;
+    const wx = (-sin * forward + cos * right) / length;
+    const wz = (-cos * forward - sin * right) / length;
+
+    // 桶内只响应方向键，玩家、视点和桶一起移动。
     if (this.hiddenIn) {
       const bin = this.hiddenIn;
+      if (forward || right) bin.move(wx * BIN_SPEED * dt, wz * BIN_SPEED * dt);
+      input.jump = false;
       this.pitch = clamp(this.pitch, -BIN_PITCH_DOWN, BIN_PITCH_UP);
-      this.body.pos.set(bin.x, bin.y, bin.z);
-      this.body.vel.set(0, 0, 0);
-      this.eyeH = bin.eyeY;
+      b.pos.set(bin.x, bin.y, bin.z);
       this.camera.rotation.order = 'YXZ';
       this.camera.rotation.set(this.pitch, this.yaw, 0);
       this.camera.position.set(bin.x, bin.y + bin.eyeY, bin.z);
@@ -265,17 +290,6 @@ export class Player {
     this.eyeH += (wantEye - this.eyeH) * Math.min(1, dt * 14);
 
     // ---- 水平移动 ----
-    const fx = -Math.sin(this.yaw), fz = -Math.cos(this.yaw);
-    const rx = Math.cos(this.yaw), rz = -Math.sin(this.yaw);
-
-    let wx = 0, wz = 0;
-    if (input.forward) { wx += fx; wz += fz; }
-    if (input.back) { wx -= fx; wz -= fz; }
-    if (input.right) { wx += rx; wz += rz; }
-    if (input.left) { wx -= rx; wz -= rz; }
-    const wl = Math.hypot(wx, wz);
-    if (wl > 0.001) { wx /= wl; wz /= wl; }
-
     // 扛着废椅子时整体降速（CARRY_SLOW）：椅子是翻墙路线的关键道具，
     // 但"扛着大件东西还能跑得一样快"不真实，也让她/老师有抓到的机会。
     const speed = (this.crouching ? CROUCH_SPEED : (input.run ? RUN : WALK)) * (this.carrying ? CARRY_SLOW : 1);
