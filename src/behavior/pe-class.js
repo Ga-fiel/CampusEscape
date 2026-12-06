@@ -132,14 +132,14 @@ export function createPeClass({
       case 'sign': return canSign() ? { text: '行。', options: [option('收好请假条', signSlip)] } : routeMenu();
       case 'return': return routeMenu(true);
       case 'wall': return {
-        text: '正门没条子不好走。后墙倒是可以试试，但之前有人在那被抓了，现在有老师巡查。墙也挺高的，你要想去可以试试。',
+        text: '正门没条子不好走。食堂西边的后墙有道铁门，旁边岗亭坐着个老师。你得先想办法引开他。',
         options: [
           option('行，那具体怎么办？', advance('wall-details')),
           option('算了，我还是去办公室试一下拿条子吧。', finish('return')),
         ],
       };
       case 'wall-details': return {
-        text: '你去食堂西边看看，找个东西垫脚，椅子啊什么的都行，然后避开老师。',
+        text: '往远处扔点东西，等老师过去查看，就趁机开铁门。旁边还有一截墙，找把椅子垫脚也能翻过去。',
         options: [option('明白了', () => acceptRoute())],
       };
       case 'office-failed': return {
@@ -147,7 +147,7 @@ export function createPeClass({
         options: [option('后墙在哪？', advance('wall-or-hole'))],
       };
       case 'wall-or-hole': return {
-        text: '后墙在食堂西边。之前有人翻墙被抓了，那边有巡查老师，墙也挺高。不过还有个简单的，爬狗洞出去，你怎么选？',
+        text: '食堂西边能开铁门，也能垫脚翻墙。那边有老师守着。还有个办法，爬北墙的狗洞出去，你怎么选？',
         options: [
           option('还是翻墙吧，爬狗洞有点跌份了。', advance('wall-answer')),
           option('爬，爬的就是狗洞。狗洞在哪，怎么爬啊？', advance('hole-answer')),
@@ -162,7 +162,7 @@ export function createPeClass({
         options: [option('明白了', () => acceptRoute({ showHole: true, help: false }))],
       };
       case 'keep-slip': return {
-        text: '也行，条子你先留着。后墙在食堂西边，主要得避开巡查老师。',
+        text: '也行，条子你先留着。去食堂西边，用响动引开守铁门的老师。',
         options: [option('明白了', () => acceptRoute())],
       };
       default: return routeMenu();

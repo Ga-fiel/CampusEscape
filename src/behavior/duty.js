@@ -205,7 +205,7 @@ export function createDuty({ area, player, world, inventory, showDialogue, fadeT
     if (!studentsNoticed && Math.abs(p.y - STUDENTS_CENTER.y) <= 1.2 &&
         Math.hypot(p.x - STUDENTS_CENTER.x, p.z - STUDENTS_CENTER.z) <= 13) {
       studentsNoticed = true;
-      fadeText('这是什么啊，我真是在做梦吧...绿巨人？孙悟空？恐怖分子又是什么啊？？');
+      fadeText('这是什么啊，我真是在做梦吧...？');
     }
     if (helped && !studentTalked && lifted.every(Boolean) && Math.abs(p.y - helper.position.y) <= 0.7 &&
         Math.hypot(p.x - helper.position.x, p.z - helper.position.z) <= 5.5) startStudentTalk();

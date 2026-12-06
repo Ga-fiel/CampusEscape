@@ -766,8 +766,8 @@ export function buildSchool(scene, world, random = Math.random) {
     // 连廊地面
     slab(LINK.x1, Z1, LINK.x2, LINK.z2, y, 0.3);
     // 连廊两面护栏（实拍：混凝土柱 + 上下双横杆 + 密集竖向铁栏杆）
-    rail(LINK.x1, Z1, LINK.x1, LINK.z2, y, { ink: INK.BLACK, bars: 0.22, mid: true });
-    rail(LINK.x2, Z1, LINK.x2, LINK.z2, y, { ink: INK.BLACK, bars: 0.22, mid: true });
+    rail(LINK.x1, Z1, LINK.x1, LINK.z2, y, { ink: INK.BLACK, bars: 0.22, mid: true, collisionHeight: FH });
+    rail(LINK.x2, Z1, LINK.x2, LINK.z2, y, { ink: INK.BLACK, bars: 0.22, mid: true, collisionHeight: FH });
     // 顶棚 + 混凝土柱
     box(lcx, y + 3.1, (Z1 + LINK.z2) / 2, LINK.x2 - LINK.x1 + 0.5, 0.26, LINK.z2 - Z1, { ink: INK.BLACK });
     // 坑：柱子原来都放在 lcx（连廊正中），一根从地面立到 3F 的方柱正好穿过

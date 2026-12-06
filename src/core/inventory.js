@@ -9,8 +9,7 @@ const ITEM_IDS = {
   请假条: 'leave-slip',
   辣条: 'spicy-snack',
 };
-// 从桌面 / 柜台上的拾取物自动映射时只认这三个名字；
-// 空白请假条不摆在场景里（只能靠翻抽屉拿到），所以不在这里。
+// 旧场景拾取物按名称映射，货架商品直接提供背包道具 ID。
 
 // onPickup(name)：拿到东西时回调一次。
 // 原来拾取道具只有左下角背包格多一个格子、屏幕没有任何提示，
@@ -44,26 +43,28 @@ export function createInventory({ scene, document, level, campus, onPickup = nul
   }
 
   const pickups = [...level.pickups, ...(campus?.pickups ?? [])];
-  const items = pickups.filter(pickup => Object.hasOwn(ITEM_IDS, pickup.name)).map(pickup => {
+  const items = pickups.filter(pickup => pickup.itemId || Object.hasOwn(ITEM_IDS, pickup.name)).map(pickup => {
     const { mesh, name } = pickup;
-    const id = ITEM_IDS[name];
+    const id = pickup.itemId || ITEM_IDS[name];
     if (id === 'math-paper') {
       mesh.position.set(-9.14, 8.815, -4.02);
       pickup.pos.set(-9.14, 8.79, -4.02);
     }
     const originalRaycast = mesh.raycast;
-    const particles = new THREE.Group();
-    particles.position.copy(mesh.position);
-    particles.position.y += 0.025;
-    for (let i = 0; i < 14; i++) particles.add(new THREE.Mesh(particleGeometry, particleMaterial));
-    scene.add(particles);
+    const particles = pickup.itemId ? null : new THREE.Group();
+    if (particles) {
+      particles.position.copy(mesh.position);
+      particles.position.y += 0.025;
+      for (let i = 0; i < 14; i++) particles.add(new THREE.Mesh(particleGeometry, particleMaterial));
+      scene.add(particles);
+    }
 
-    const interactable = { id, type: 'item', label: `拾取${name}`, mesh, interact() {
+    const interactable = { id, type: 'item', label: `拾取${name}`, mesh, canInteract: () => !pickup.taken, interact() {
       if (pickup.taken || !add(id, name)) return false;
       pickup.taken = true;
       mesh.visible = false;
       mesh.raycast = () => {};
-      particles.visible = false;
+      if (particles) particles.visible = false;
       return true;
     } };
     return { pickup, particles, originalRaycast, interactable };
@@ -72,7 +73,7 @@ export function createInventory({ scene, document, level, campus, onPickup = nul
   function update(dt) {
     time += dt;
     for (const { particles } of items) {
-      if (!particles.visible) continue;
+      if (!particles?.visible) continue;
       particles.children.forEach((particle, i) => {
         const angle = i * Math.PI * 2 / particles.children.length + time * 0.7;
         const radius = 0.19 + 0.05 * Math.sin(time * 2 + i);
@@ -123,7 +124,7 @@ export function createInventory({ scene, document, level, campus, onPickup = nul
       pickup.taken = false;
       pickup.mesh.visible = true;
       pickup.mesh.raycast = originalRaycast;
-      particles.visible = true;
+      if (particles) particles.visible = true;
     }
     update(0);
     renderUI();

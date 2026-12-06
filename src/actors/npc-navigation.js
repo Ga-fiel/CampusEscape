@@ -62,7 +62,7 @@ function columnsFor(world, signature) {
 // 门被推开/关上之后，所有 NPC 的格子缓存一起失效（门布局是全局事实，不是某个 NPC 的）。
 function clearSharedColumns(world) {
   const byWorld = sharedColumns.get(world);
-  if (byWorld) byWorld.clear();
+  if (byWorld) for (const columns of byWorld.values()) columns.clear();
 }
 // 格子索引：把 (ix, iz) 压成一个整数。范围 ±512 格 × 0.3m = ±153m，覆盖整个校园。
 // 原来用 `${ix},${iz}` 字符串当 key，A* 一次规划要做 98634 次 Map 查找，

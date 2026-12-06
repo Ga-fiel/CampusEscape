@@ -566,6 +566,193 @@ export function buildDutyStudent(scene, position, rotationY, broom, style) {
   return { group, update };
 }
 
+const backwallTeacherRigs = new WeakMap();
+
+// 根节点是地面锚点，正面朝 -Z。椅子由场景放置，坐姿适配约 0.46 米高的椅面。
+export function buildBackwallTeacher(scene, { position, rotationY = 0 } = {}) {
+  const root = new THREE.Group();
+  root.name = 'backwall-teacher';
+  const dark = makeInkMaterial({ ink: INK.BLACK, fill: true });
+  const blue = makeInkMaterial({ ink: INK.BLUE, fill: true });
+  const seam = makeInkMaterial({ ink: INK.BLUE, shadeScale: 0.42, shadeBias: 0.04 });
+  const white = makeInkMaterial({ ink: INK.BLACK, shadeScale: 0, shadeBias: 1 });
+  const skin = makeInkMaterial({ ink: INK.ORANGE, shadeBias: 0.12 });
+  const cover = makeInkMaterial({ ink: INK.RED, fill: true });
+  const cube = new THREE.BoxGeometry(1, 1, 1);
+  const joint = (parent, x = 0, y = 0, z = 0) => {
+    const node = new THREE.Group();
+    node.position.set(x, y, z);
+    parent.add(node);
+    return node;
+  };
+  const growth = [];
+  const box = (parent, material, x, y, z, w, h, d) => {
+    const mesh = new THREE.Mesh(cube, material);
+    mesh.position.set(x, y, z);
+    mesh.scale.set(w, h, d);
+    parent.add(mesh);
+    return mesh;
+  };
+  const growBox = (parent, material, rest, grown) => {
+    const mesh = box(parent, material, ...rest);
+    growth.push({ mesh, rest, grown });
+    return mesh;
+  };
+
+  const body = joint(root);
+  const hips = joint(body);
+  const torso = joint(hips);
+  const head = joint(torso, 0, 0.72);
+  growBox(hips, blue, [0, -0.008, 0, 0.41, 0.15, 0.28], [0, -0.008, 0, 0.56, 0.17, 0.39]);
+  growBox(torso, skin, [0, 0.28, 0, 0.43, 0.55, 0.28], [0, 0.29, 0, 0.62, 0.57, 0.43]);
+  growBox(torso, skin, [0, 0.58, 0, 0.15, 0.14, 0.15], [0, 0.60, 0, 0.24, 0.15, 0.22]);
+  box(head, skin, 0, 0, 0, 0.41, 0.38, 0.33);
+  box(head, dark, 0, 0.183, 0.026, 0.43, 0.099, 0.35);
+  box(head, dark, -0.053, 0.230, 0.018, 0.32, 0.073, 0.314).rotation.z = 0.10;
+  box(head, dark, -0.091, 0.145, -0.169, 0.24, 0.075, 0.035).rotation.z = 0.12;
+  box(head, skin, 0, -0.039, -0.171, 0.043, 0.053, 0.047);
+  box(head, dark, 0, -0.102, -0.168, 0.085, 0.014, 0.016);
+  box(head, dark, 0, 0.033, -0.181, 0.04, 0.012, 0.016);
+  const shirt = box(torso, white, 0, 0.327, -0.156, 0.20, 0.43, 0.025);
+
+  const limbs = [];
+  for (const side of [-1, 1]) {
+    box(head, skin, side * 0.206, -0.012, 0.018, 0.049, 0.088, 0.083);
+    box(head, dark, side * 0.192, 0.099, 0.005, 0.045, 0.105, 0.27);
+    box(head, dark, side * 0.079, 0.040, -0.167, 0.023, 0.029, 0.014);
+    box(head, dark, side * 0.185, 0.040, -0.123, 0.013, 0.012, 0.13);
+    for (const offset of [-1, 1]) {
+      box(head, dark, side * 0.092, 0.038 + offset * 0.047, -0.181, 0.143, 0.012, 0.017);
+      box(head, dark, side * 0.092 + offset * 0.066, 0.038, -0.181, 0.012, 0.090, 0.017);
+    }
+    growBox(head, skin, [side * 0.088, -0.126, -0.104, 0.10, 0.055, 0.08],
+      [side * 0.090, -0.130, -0.126, 0.19, 0.146, 0.095]);
+
+    growBox(torso, skin, [side * 0.11, 0.443, -0.07, 0.06, 0.07, 0.08],
+      [side * 0.168, 0.459, -0.218, 0.345, 0.245, 0.18]);
+    growBox(torso, skin, [side * 0.095, 0.235, -0.058, 0.05, 0.06, 0.07],
+      [side * 0.099, 0.227, -0.209, 0.172, 0.16, 0.12]);
+    const jacket = joint(torso, side * 0.121, 0.266);
+    box(jacket, blue, 0, 0, 0, 0.244, 0.57, 0.323);
+    box(jacket, seam, -side * 0.047, 0.157, -0.167, 0.046, 0.24, 0.023).rotation.z = side * -0.30;
+    box(jacket, blue, side * 0.065, -0.264, -0.084, 0.085, 0.15, 0.09).rotation.z = side * 0.18;
+    box(jacket, blue, -side * 0.072, -0.25, 0.082, 0.063, 0.16, 0.11).rotation.z = side * -0.22;
+    box(jacket, seam, side * 0.041, -0.065, -0.163, 0.10, 0.022, 0.014);
+    box(jacket, dark, -side * 0.092, -0.053, -0.174, 0.022, 0.022, 0.012);
+
+    const arm = joint(torso, side * 0.29, 0.495);
+    const fore = joint(arm, 0, -0.30);
+    const leg = joint(hips, side * 0.115);
+    const shin = joint(leg, 0, -0.42);
+    growBox(arm, skin, [0, -0.123, 0, 0.107, 0.26, 0.112],
+      [0, -0.095, 0, 0.327, 0.23, 0.304]);
+    growBox(arm, skin, [0, -0.20, -0.010, 0.113, 0.145, 0.106],
+      [0, -0.193, -0.055, 0.294, 0.221, 0.315]);
+    growBox(fore, skin, [0, -0.112, 0, 0.097, 0.23, 0.096],
+      [0, -0.119, -0.015, 0.245, 0.249, 0.24]);
+    growBox(fore, skin, [0, -0.258, -0.007, 0.106, 0.12, 0.106],
+      [0, -0.279, -0.019, 0.217, 0.154, 0.211]);
+    const sleeve = joint(arm, 0, -0.143);
+    box(sleeve, blue, 0, 0, 0, 0.151, 0.316, 0.155);
+    box(sleeve, blue, side * 0.043, -0.167, -0.038, 0.053, 0.09, 0.061).rotation.z = -side * 0.28;
+    box(sleeve, blue, -side * 0.034, -0.151, 0.045, 0.052, 0.094, 0.053).rotation.z = side * 0.23;
+    const cuff = joint(fore);
+    box(cuff, blue, 0, -0.108, 0, 0.129, 0.228, 0.131);
+    box(cuff, white, 0, -0.219, 0, 0.122, 0.036, 0.125);
+    growBox(leg, blue, [0, -0.203, 0, 0.196, 0.441, 0.246],
+      [0, -0.174, 0, 0.343, 0.428, 0.361]);
+    growBox(leg, blue, [0, -0.225, -0.082, 0.082, 0.21, 0.076],
+      [0, -0.207, -0.119, 0.259, 0.294, 0.193]);
+    growBox(shin, blue, [0, -0.178, 0, 0.174, 0.385, 0.222],
+      [0, -0.178, 0, 0.247, 0.385, 0.288]);
+    growBox(shin, dark, [0, -0.432, -0.05, 0.19, 0.136, 0.294],
+      [0, -0.432, -0.069, 0.264, 0.136, 0.378]);
+    limbs.push({ side, arm, fore, leg, shin, jacket, sleeve, cuff });
+  }
+
+  const book = joint(limbs[0].fore);
+  for (const side of [-1, 1]) {
+    const page = joint(book, side * 0.091, 0, 0);
+    page.rotation.z = side * 0.12;
+    box(page, cover, 0, 0, 0, 0.19, 0.023, 0.273);
+    box(page, white, 0, 0.021, 0, 0.175, 0.035, 0.252);
+    for (const z of [-0.062, -0.025, 0.012, 0.049]) {
+      box(page, seam, 0, 0.039, z, 0.113, 0.006, 0.008);
+    }
+  }
+  box(book, cover, 0, -0.011, 0, 0.028, 0.026, 0.273);
+
+  backwallTeacherRigs.set(root, { body, hips, torso, head, limbs, growth, shirt, book, phase: 0 });
+  if (position) root.position.copy(position);
+  root.rotation.y = rotationY;
+  scene.add(root);
+  setBackwallTeacherPose(root);
+  return root;
+}
+
+// 跳跃只驱动关节。根节点的位置、朝向和腾空轨迹由路线控制，stage 由路线跨帧保存。
+export function setBackwallTeacherPose(mesh, { pose = 'standing', progress = 0, stage = 1, speed = 0, dt = 0 } = {}) {
+  const rig = backwallTeacherRigs.get(mesh);
+  if (!rig) return;
+  const { body, hips, torso, head, limbs, growth, shirt, book } = rig;
+  const { clamp, lerp, smoothstep } = THREE.MathUtils;
+  const p = clamp(progress, 0, 1);
+  const transforming = pose === 'transforming';
+  const size = transforming ? smoothstep(p, 0.08, 0.96) : stage === 2 ? 1 : 0;
+  const muscle = smoothstep(size, 0, 0.90);
+  const tear = smoothstep(size, 0.16, 0.80);
+  const split = smoothstep(size, 0.31, 1);
+  const reading = pose === 'sitting' ? 1 : pose === 'rising' ? 1 - smoothstep(p, 0, 0.90) : 0;
+  const riseLean = pose === 'rising' ? Math.sin(Math.PI * p) : 0;
+  const strain = transforming ? Math.sin(Math.PI * p) : 0;
+  const walking = pose === 'walking' && speed > 0;
+  if (walking) rig.phase += dt * speed * 3.2 / lerp(1, 1.65, size);
+  const stride = walking ? Math.sin(rig.phase) * clamp(speed * 0.26, 0, 0.68) : 0;
+  const jumping = pose === 'jumping';
+  const tuck = jumping ? smoothstep(p, 0.19, 0.52) * (1 - smoothstep(p, 0.62, 0.86)) : 0;
+  const crouch = jumping ? Math.sin(Math.PI * smoothstep(p, 0, 0.26)) * 0.50
+    + Math.sin(Math.PI * smoothstep(p, 0.80, 1)) * 0.56 : 0;
+  const knee = 1.48 * reading + crouch;
+  const stow = pose === 'rising' ? smoothstep(p, 0.24, 0.67) : 0;
+
+  body.scale.set(lerp(1, 1.33, size), lerp(1, 2, size), lerp(1, 1.55, size));
+  hips.position.y = 0.42 * Math.cos(knee) + 0.50 * Math.cos(crouch) + 0.025 * Math.abs(stride);
+  torso.rotation.set(-0.14 * reading - 0.49 * riseLean - 0.18 * crouch - 0.11 * tuck + 0.15 * strain,
+    stride * -0.17, 0);
+  head.rotation.set(-0.21 * reading + 0.13 * riseLean - 0.14 * strain + 0.10 * tuck, 0, 0);
+  head.position.y = lerp(0.72, 0.77, size);
+  shirt.scale.set(lerp(0.20, 0.082, tear), lerp(0.43, 0.13, tear), 0.025);
+  shirt.position.set(0, lerp(0.327, 0.098, tear), lerp(-0.166, -0.225, tear));
+  for (const { mesh: part, rest, grown } of growth) {
+    part.position.set(lerp(rest[0], grown[0], muscle), lerp(rest[1], grown[1], muscle), lerp(rest[2], grown[2], muscle));
+    part.scale.set(lerp(rest[3], grown[3], muscle), lerp(rest[4], grown[4], muscle), lerp(rest[5], grown[5], muscle));
+  }
+
+  for (const { side, arm, fore, leg, shin, jacket, sleeve, cuff } of limbs) {
+    jacket.position.set(side * lerp(0.121, 0.315, tear), lerp(0.266, 0.247, tear), lerp(0, 0.021, tear));
+    jacket.scale.set(lerp(1, 0.56, split), lerp(1, 0.89, split), lerp(1, 1.29, split));
+    jacket.rotation.set(0, -side * 0.38 * tear, side * (0.18 * tear + 0.09 * strain));
+    sleeve.position.y = lerp(-0.143, -0.008, tear);
+    sleeve.scale.set(lerp(1, 2.44, tear), lerp(1, 0.36, tear), lerp(1, 2.18, tear));
+    sleeve.rotation.z = -side * 0.22 * tear;
+    cuff.scale.setScalar(1 - smoothstep(size, 0.36, 0.66));
+    cuff.visible = cuff.scale.x > 0;
+
+    arm.position.x = side * lerp(0.29, 0.47, muscle);
+    arm.rotation.set(0.58 * reading - side * stride * 0.69 + 0.28 * strain + 1.91 * tuck - 0.72 * crouch,
+      0, side * (lerp(0.07, 0.21, muscle) + 0.41 * strain + 0.20 * tuck - 0.13 * reading));
+    fore.rotation.set(0.11 + 0.88 * reading + 0.79 * strain + 0.38 * tuck + 0.49 * crouch, 0, -side * 0.07 * reading);
+    leg.position.x = side * lerp(0.115, 0.188, muscle);
+    leg.rotation.set(knee + side * stride + tuck * (side === -1 ? 1.04 : 0.64), 0, 0);
+    shin.rotation.x = -1.48 * reading - 2 * crouch - Math.max(0, side * stride) * 0.72 - 1.17 * tuck;
+  }
+
+  book.visible = reading > 0 && stow < 1 && size === 0;
+  book.position.set(lerp(0.215, 0.078, stow), lerp(-0.273, -0.20, stow), lerp(-0.025, 0.066, stow));
+  book.rotation.set(lerp(0.25 - limbs[0].arm.rotation.x - limbs[0].fore.rotation.x, -0.25, stow), 0, 0.13 * stow);
+  book.scale.setScalar(1 - stow);
+}
+
 export function buildGateGuard(scene, { position, rotationY = 0 }) {
   const group = new THREE.Group();
   const uniform = makeInkMaterial({ ink: INK.BLUE, fill: true });

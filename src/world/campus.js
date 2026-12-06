@@ -1,22 +1,10 @@
 // 整个校园 —— 按用户手绘《校园平面图》（层 1.png）建模。本轮只建模，不放敌对生物。
 //
 // 坐标约定（与 school.js 一致）：
-//   -z = 校园北（教学楼背后，狗洞一侧）      +z = 校园南（大门一侧）
-//   -x = 西（食堂 / 小卖部 / 后山）           +x = 东（操场 / 监控室）
-//
-// 俯视（v0.4，整体放大到 188 × 96）：
-//
-//   z=-22 ┌──────────────────────────────────────────────────────────────────────────┐ 北墙（狗洞 x-60~-50）
-//         │ ┌────────┐ ┌──────────┐                          ┌──────┐  ┌──────┐      │
-//         │ │ 小卖部 │ │   食堂   │   花圃1      花圃2       │ 篮球 │  │ 操场 │      │
-//         │ └────────┘ │          │                          │  场  │  │ 跑道 │      │
-//         │            │  ┌────┐  │                          │      │  └──────┘      │
-//         │  ▲后山     │  │后厨│  │        ┌──── 教学楼 ────┐ └──────┘  ┌──────┐      │
-//         │ （暂不做） │  └────┘  │        │  1F 连廊 ↓     │           │监控室│      │
-//         │  无栏杆段（搬椅子翻墙）└────────┴────────────────┘           └──────┘      │
-//   z=74  └──────────────────────────────────────────────────────────────────────────┘ 南墙（大门 x-12~2）
-//        x=-72                                                                      x=116
+//   -z = 校园北（狗洞、后山、小吃街）         +z = 校园南（正门）
+//   -x = 西（食堂、小卖部、后墙铁门）         +x = 东（操场、器材室）
 import * as THREE from '../../vendor/three/three.module.js';
+import { mergeGeometries } from '../../vendor/three/addons/utils/BufferGeometryUtils.js';
 import { INK, makeInkMaterial } from '../presentation/render.js';
 import { createBuilder } from './builder.js';
 
@@ -41,8 +29,10 @@ const WH = BASE_H + CAP + BAR_H + SPEAR_H;   // 总高 ≈ 3.27
 
 const GATE = { x1: -12, x2: 2 };                        // 南墙大门缺口
 const HOLE = { x1: -60, x2: -50, h: 0.95 };             // 北墙狗洞（钻过去要蹲）
-// 西墙无栏杆段的压顶高 1.24 米，高于地面跳跃峰值，低于踩椅子后的跳跃峰值。
-const LOW = { z1: 30, z2: 44, baseH: 1.10 };
+const REAR_GATE = { x: WALL.x1, z1: 24.22, z2: 37 };
+// 西墙保留的矮墙压顶高 1.26 米。
+const LOW = { z1: REAR_GATE.z2, z2: 44, baseH: 1.10 };
+const REAR_BOOTH = { x1: -71.6, x2: -68.55, z1: 37.5, z2: 41.1 };
 
 // ---------------- 各功能区 ----------------
 const CANTEEN = { x1: -66, x2: -38, z1: 2, z2: 34, h: 7.4 };    // 食堂（28 × 32，两层通高 7.4）
@@ -61,7 +51,15 @@ const FIELD = { x1: 56, x2: 106, z1: 2, z2: 56 };               // 操场（含�
 const COURT = { x1: 33, x2: 53, z1: 6, z2: 21, y: 0.2 };        // 篮球场（台地）
 const MON = { x1: 96, x2: 112, z1: 60, z2: 70, h: 3.6 };        // 监控室
 const GUARD = { x1: 6, x2: 16, z1: 62, z2: 72, h: 3.2 };        // 门卫岗亭
-const HILL = { x1: -104, x2: -74, z1: 20, z2: 56 };             // 后山（本轮只留一片空地 + 终点旗）
+const HILL = { x1: -104, x2: -74, z1: 20, z2: 56 };
+const STREET = { x1: -103, x2: -89, z1: 5, z2: 19 };
+const NORTH_TOWER = { x: -46, z: -58 };
+const HILL_DX = 25.38;
+const HILL_DZ = -93.31;
+const hillPoint = (x, y, z) => new THREE.Vector3(x + HILL_DX, y, z + HILL_DZ);
+const hillBounds = ({ x1, x2, z1, z2 }) => ({
+  x1: x1 + HILL_DX, x2: x2 + HILL_DX, z1: z1 + HILL_DZ, z2: z2 + HILL_DZ,
+});
 const LINK1 = { x1: 21.5, x2: 26, z1: 3.4, z2: 13, y: 0.9 };    // 1F 架空连廊
 
 export function buildCampus(scene, world, random = Math.random) {
@@ -103,7 +101,7 @@ export function buildCampus(scene, world, random = Math.random) {
   }
 
   // 一段铁栏杆（沿 x 或沿 z）。a1/a2 是长度方向坐标，c 是另一方向坐标。
-  function barsRun(a1, a2, c, along) {
+  function barsRun(a1, a2, c, along, spearFrom = a1) {
     if (a2 - a1 < 0.3) return;
     const len = a2 - a1;
     const mid = (a1 + a2) / 2;
@@ -124,7 +122,7 @@ export function buildCampus(scene, world, random = Math.random) {
         cone(a, capTop + BAR_H, c, 0.055, SPEAR_H, { seg: 4, noCollide: true, ink: INK.BLACK });
       } else {
         box(c, capTop, a, 0.045, BAR_H, 0.045, { noCollide: true, ink: INK.BLACK });
-        cone(c, capTop + BAR_H, a, 0.055, SPEAR_H, { seg: 4, noCollide: true, ink: INK.BLACK });
+        if (a >= spearFrom) cone(c, capTop + BAR_H, a, 0.055, SPEAR_H, { seg: 4, noCollide: true, ink: INK.BLACK });
       }
     }
   }
@@ -157,9 +155,15 @@ export function buildCampus(scene, world, random = Math.random) {
     }
     // 栏杆 + 整段拦人碰撞
     if (o.noRail) return;
-    barsRun(a1, a2, c, along);
-    if (along === 'x') collider(mid, capTop, c, len, BAR_H + SPEAR_H, 0.14, { noShoot: true });
-    else collider(c, capTop, mid, 0.14, BAR_H + SPEAR_H, len, { noShoot: true });
+    const spearFrom = o.spearFrom ?? a1;
+    barsRun(a1, a2, c, along, spearFrom);
+    if (along === 'x') {
+      collider(mid, capTop, c, len, BAR_H + SPEAR_H, 0.14, { noShoot: true });
+    } else {
+      collider(c, capTop, mid, 0.14, BAR_H, len, { noShoot: true });
+      if (spearFrom < a2) collider(c, capTop + BAR_H, (spearFrom + a2) / 2,
+        0.14, SPEAR_H, a2 - spearFrom, { noShoot: true });
+    }
   }
 
   // ---- 北墙：留狗洞 ----
@@ -199,30 +203,111 @@ export function buildCampus(scene, world, random = Math.random) {
   fence(WALL.x1, GATE.x1, WALL.z2, 'x');
   fence(GATE.x2, WALL.x2, WALL.z2, 'x');
 
-  // ---- 西墙：中间一段的尖刺（铁栏杆）坏了 ----
-  fence(WALL.z1, LOW.z1, WALL.x1, 'z');
+  // ---- 西墙：铁门、剩余矮墙和岗亭 ----
+  fence(WALL.z1, REAR_GATE.z1, WALL.x1, 'z');
   fence(LOW.z1, LOW.z2, WALL.x1, 'z', { noRail: true, baseH: LOW.baseH });
-  fence(LOW.z2, WALL.z2, WALL.x1, 'z');
-  // 断口处的细节：两端的栏杆被拧断，留下几截歪斜的残杆 + 掉在地上的一段栏杆
+  fence(LOW.z2, WALL.z2, WALL.x1, 'z', { spearFrom: LOW.z2 + 3 });
+
+  const rearGate = (() => {
+    const { x, z1, z2 } = REAR_GATE;
+    const z = (z1 + z2) / 2;
+    const width = (z2 - z1) / 2;
+    const height = 3.1, thickness = 0.18;
+    const mesh = new THREE.Group();
+    mesh.position.set(x, GY, z);
+    scene.add(mesh);
+    const iron = makeInkMaterial({ ink: INK.BLACK, fill: true });
+    const brass = makeInkMaterial({ ink: INK.ORANGE, fill: true });
+    const leaves = [1, -1].map(side => {
+      const hingeZ = side === 1 ? z1 : z2;
+      box(x, GY, hingeZ - side * 0.23, 0.66, 3.35, 0.46, { ink: INK.BLUE });
+      box(x, GY + 3.35, hingeZ - side * 0.23, 0.82, 0.14, 0.64,
+        { ink: INK.BLACK, noCollide: true });
+      const leaf = new THREE.Group();
+      leaf.position.z = hingeZ - z;
+      mesh.add(leaf);
+      const parts = [];
+      const bar = (y, at, w, h, d) => {
+        parts.push(new THREE.BoxGeometry(w, h, d).translate(0, y, side * at));
+      };
+      for (const y of [0.18, 0.82, 1.64, 2.63]) bar(y, width / 2, 0.13, 0.085, width - 0.04);
+      for (let i = 0; i <= 20; i++) {
+        const t = i / 20;
+        const top = 2.69 + 0.41 * Math.sin(Math.PI * t);
+        bar((top + 0.15) / 2, 0.08 + (width - 0.16) * t, 0.07, top - 0.15, i % 5 === 0 ? 0.10 : 0.048);
+      }
+      for (const at of [width * 0.28, width * 0.72]) {
+        const scroll = new THREE.TorusGeometry(0.24, 0.027, 6, 20, Math.PI * 1.65);
+        scroll.rotateY(Math.PI / 2).translate(0, 1.96, side * at);
+        parts.push(scroll);
+      }
+      for (const y of [0.38, 2.22]) {
+        parts.push(new THREE.CylinderGeometry(0.11, 0.11, 0.25, 10).translate(0, y, 0));
+      }
+      leaf.add(new THREE.Mesh(mergeGeometries(parts), iron));
+      for (const part of parts) part.dispose();
+      const latch = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.09, side === 1 ? 0.36 : 0.17), brass);
+      latch.position.set(0.08, 1.42, side * (width - 0.1));
+      leaf.add(latch);
+      return { leaf, side, hingeZ };
+    });
+    const closedCollider = collider(x, GY, z, thickness, height, width * 2, { tag: 'rear-gate' });
+    const openColliders = [];
+    let opened = false;
+    let currentClosedCollider = closedCollider;
+    return {
+      ...REAR_GATE, z, mesh,
+      get opened() { return opened; },
+      get collider() { return currentClosedCollider; },
+      setOpen(open) {
+        if (open === opened) return;
+        opened = open;
+        for (const { leaf, side } of leaves) leaf.rotation.y = open ? -side * Math.PI / 2 : 0;
+        if (open) {
+          world.removeBox(currentClosedCollider);
+          currentClosedCollider = null;
+          for (const { hingeZ } of leaves) {
+            openColliders.push(collider(x - width / 2, GY, hingeZ, width, height, thickness, { tag: 'rear-gate' }));
+          }
+        } else {
+          for (const bounds of openColliders) world.removeBox(bounds);
+          openColliders.length = 0;
+          currentClosedCollider = collider(x, GY, z, thickness, height, width * 2, { tag: 'rear-gate' });
+        }
+        world.finalize();
+      },
+    };
+  })();
+
+  const rearTeacherSeat = new THREE.Vector3(REAR_BOOTH.x2 + 0.9, GY + 0.05,
+    (REAR_BOOTH.z1 + REAR_BOOTH.z2) / 2);
   {
-    const lx = WALL.x1;
-    // 断口南端：一根被拗弯的竖杆（斜着，用 box 拼）
-    for (const [dz, tilt] of [[-0.35, 0.28], [-0.62, 0.16]]) {
-      box(lx - tilt * 0.4, capTop, LOW.z1 + dz, 0.045, BAR_H * 0.62, 0.045, { noCollide: true, ink: INK.BLACK });
-      box(lx - tilt * 0.9, capTop + BAR_H * 0.6, LOW.z1 + dz, 0.045, 0.5, 0.045, { noCollide: true, ink: INK.BLACK });
+    const { x1, x2, z1, z2 } = REAR_BOOTH;
+    const cx = (x1 + x2) / 2, cz = (z1 + z2) / 2;
+    const h = 2.65, thickness = 0.16;
+    const wallInk = { ink: INK.BLUE };
+    for (const z of [z1, z2]) {
+      wallX(x1, x2, z, GY, h, thickness, [[cx - 0.93, cx + 0.93, 0.95, 2.16]], wallInk);
+      winFrame(cx, GY + 0.95, 1.21, z, 1.86, 'x');
+      collider(cx, GY + 0.95, z, 1.86, 1.21, thickness, { noShoot: true });
     }
-    // 断口北端：残留一小截横杆（说明这里本来是连续栏杆）
-    box(lx, capTop + BAR_H * 0.92, LOW.z2 - 0.5, 0.09, 0.07, 1.0, { noCollide: true, ink: INK.BLACK });
-    box(lx, capTop + BAR_H * 0.16, LOW.z2 - 0.5, 0.09, 0.07, 1.0, { noCollide: true, ink: INK.BLACK });
-    // 地上：一截被拆下来扔在草里的栏杆（两根横杆 + 几根竖杆）
-    const gz = (LOW.z1 + LOW.z2) / 2, gx = lx + 1.1;
-    for (const s of [-1, 1]) box(gx, GY + 0.05, gz + s * 0.34, 1.9, 0.07, 0.07, { noCollide: true, ink: INK.BLACK });
-    for (let i = 0; i < 7; i++) {
-      box(gx - 0.85 + i * 0.28, GY + 0.05, gz, 0.045, 0.07, 0.72, { noCollide: true, ink: INK.BLACK });
-    }
-    // 地上再散几根断掉的矛尖
-    for (let i = 0; i < 4; i++) {
-      cone(gx - 0.7 + i * 0.5, GY + 0.02, gz + 0.55, 0.055, SPEAR_H, { seg: 4, noCollide: true, ink: INK.BLACK });
+    wallZ(z1, z2, x1, GY, h, thickness, [[cz - 1.15, cz + 1.15, 0.95, 2.16]], wallInk);
+    winFrame(cz, GY + 0.95, 1.21, x1, 2.3, 'z');
+    collider(x1, GY + 0.95, cz, thickness, 1.21, 2.3, { noShoot: true });
+    const doorZ = cz + 0.78;
+    wallZ(z1, z2, x2, GY, h, thickness, [[doorZ - 0.48, doorZ + 0.48, 0, 2.16]], wallInk);
+    box(x2 + 0.08, GY + 2.16, doorZ, 0.24, 0.09, 1.08, { ink: INK.BLACK, noCollide: true });
+    box(cx, GY + h, cz, x2 - x1 + 0.38, 0.2, z2 - z1 + 0.42, { ink: INK.BLACK });
+    box(x2 + 0.34, GY + 2.38, doorZ, 0.68, 0.11, 1.32, { ink: INK.BLUE });
+
+    const { x, z } = rearTeacherSeat;
+    const chair = { ink: INK.ORANGE, noCollide: true };
+    box(x, GY + 0.43, z, 0.48, 0.06, 0.49, chair);
+    box(x - 0.23, GY + 0.49, z, 0.065, 0.44, 0.49, chair);
+    for (const dx of [-0.19, 0.19]) {
+      for (const dz of [-0.19, 0.19]) {
+        box(x + dx, GY, z + dz, 0.055, 0.43, 0.055, chair);
+      }
     }
   }
 
@@ -825,26 +910,95 @@ export function buildCampus(scene, world, random = Math.random) {
       winFrame((a + b) / 2, GY + 1.3, 1.4, z1 + 0.18, b - a, 'x');
     }
     box(cx, GY + h, cz, w + 0.8, 0.3, d + 0.8, { ink: INK.BLACK });
-    // 货架 3 排 × 3 层
+    const stock = [
+      { id: 'cola', name: '可乐', ink: INK.RED },
+      { id: 'spicy-snack', name: '辣条', ink: INK.ORANGE, size: [0.18, 0.25, 0.065] },
+      { id: 'chips', name: '薯片', ink: INK.GREEN, size: [0.25, 0.32, 0.12] },
+      { id: 'cookies', name: '饼干', ink: INK.PINK, size: [0.31, 0.17, 0.15] },
+    ];
+    const products = stock.map(({ id, ink, size }) => {
+      const model = new THREE.Group();
+      const part = (geometry, y, color, fill = true, z = 0) => {
+        const mesh = new THREE.Mesh(geometry, makeInkMaterial({ ink: color, fill }));
+        mesh.position.set(0, y, z);
+        model.add(mesh);
+      };
+      if (id === 'cola') {
+        part(new THREE.CylinderGeometry(0.105, 0.101, 0.25, 12), 0.125, INK.BLACK);
+        part(new THREE.CylinderGeometry(0.109, 0.105, 0.14, 12), 0.135, INK.RED);
+        part(new THREE.CylinderGeometry(0.041, 0.104, 0.085, 12), 0.2925, INK.BLACK);
+        part(new THREE.CylinderGeometry(0.036, 0.041, 0.036, 10), 0.346, INK.BLACK);
+        part(new THREE.CylinderGeometry(0.048, 0.048, 0.038, 10), 0.382, INK.RED);
+      } else {
+        const [width, height, depth] = size;
+        part(new THREE.BoxGeometry(width, height, depth), height / 2, ink);
+        for (const y of [0.015, height - 0.014]) {
+          part(new THREE.BoxGeometry(width + 0.014, 0.026, depth + 0.012), y, INK.BLACK, false);
+        }
+        for (const side of [-1, 1]) {
+          part(new THREE.BoxGeometry(width * 0.68, height * 0.28, 0.008), height * 0.56,
+            INK.BLACK, false, side * depth / 2);
+        }
+      }
+      return model;
+    });
+    const rackX = cx - 0.6;
     for (let r = 0; r < 3; r++) {
       const sz = z1 + 2.6 + r * 3.2;
-      box(cx - 0.6, GY, sz, 9.0, 2.0, 0.62, { ink: INK.BLUE });
+      for (const dx of [-4.5, 0, 4.5]) {
+        for (const dz of [-0.4, 0.4]) {
+          box(rackX + dx, GY + 0.035, sz + dz, 0.085, 2.12, 0.085, { ink: INK.BLUE, fill: true });
+          box(rackX + dx, GY, sz + dz, 0.16, 0.035, 0.16, { noCollide: true, ink: INK.BLACK });
+          for (let h = 0; h < 9; h++) {
+            box(rackX + dx + 0.043, GY + 0.23 + h * 0.21, sz + dz, 0.006, 0.04, 0.033,
+              { noCollide: true, ink: INK.BLACK, fill: true });
+          }
+        }
+        box(rackX + dx, GY + 1.98, sz, 0.08, 0.10, 0.85, { noCollide: true, ink: INK.BLUE, fill: true });
+      }
       for (let k = 0; k < 3; k++) {
-        box(cx - 0.6, GY + 0.52 + k * 0.62, sz, 9.2, 0.06, 0.72, { noCollide: true, ink: INK.ORANGE });
-        for (let b = 0; b < 12; b++) {
-          const bx = cx - 5.0 + b * 0.82;
-          box(bx, GY + 0.58 + k * 0.62, sz, 0.36, 0.36, 0.36, {
-            noCollide: true,
-            ink: [INK.RED, INK.GREEN, INK.PINK, INK.BLUE][(b + k + r) % 4],
-            fill: true,
-          });
+        const shelfY = GY + 0.36 + k * 0.66;
+        box(rackX, shelfY, sz, 9.12, 0.08, 0.88, { ink: INK.BLACK });
+        for (const side of [-1, 1]) {
+          box(rackX, shelfY - 0.035, sz + side * 0.43, 9.18, 0.09, 0.07,
+            { noCollide: true, ink: INK.BLUE, fill: true });
+        }
+        for (let b = 0; b < 8; b++) {
+          const product = (b + k + r) % stock.length;
+          const { id, name } = stock[product];
+          const mesh = products[product].clone();
+          const dx = (b < 4 ? -1 : 1) * (0.61 + (b % 4) * 1.03);
+          mesh.position.set(rackX + dx, shelfY + 0.08, sz + (b % 2 ? 0.12 : -0.12));
+          scene.add(mesh);
+          pickups.push({ itemId: id, name, pos: mesh.position, mesh, taken: false });
         }
       }
     }
-    // 柜台 + 收银台
-    box(x2 - 1.5, GY, cz, 1.8, 1.0, 5.0, { ink: INK.BLUE });
-    box(x2 - 1.5, GY + 1.0, cz + 1.8, 1.5, 0.12, 1.0, { noCollide: true, ink: INK.BLACK });
-    box(x2 - 1.5, GY + 1.0, cz - 1.8, 1.5, 0.12, 1.0, { noCollide: true, ink: INK.BLACK });
+    const counterX = x2 - 2.5;
+    box(counterX, GY, cz, 1.8, 1.0, 5.0, { ink: INK.BLUE });
+    box(counterX, GY + 1.0, cz, 1.96, 0.1, 5.14, { noCollide: true, ink: INK.BLACK, fill: true });
+    box(counterX, GY + 1.1, cz - 1.58, 0.55, 0.1, 0.56, { noCollide: true, ink: INK.BLACK });
+    box(counterX + 0.12, GY + 1.2, cz - 1.58, 0.1, 0.32, 0.5, { noCollide: true, ink: INK.BLACK, fill: true });
+    box(counterX + 0.178, GY + 1.24, cz - 1.58, 0.016, 0.22, 0.41, { noCollide: true, ink: INK.GREEN });
+
+    const ownerX = -46.70, ownerZ = 46.02, ownerY = GY + 0.05;
+    const ownerPart = (x, y, z, w, h, d, ink, fill = true) =>
+      box(ownerX + x, ownerY + y, ownerZ + z, w, h, d, { noCollide: true, ink, fill });
+    for (const side of [-1, 1]) {
+      ownerPart(-0.055, 0, side * 0.13, 0.35, 0.12, 0.22, INK.BLACK);
+      ownerPart(0.012, 0.12, side * 0.13, 0.26, 0.64, 0.22, INK.BLUE);
+      ownerPart(0.003, 1.06, side * 0.35, 0.26, 0.34, 0.15, INK.GREEN);
+      ownerPart(-0.02, 0.91, side * 0.35, 0.22, 0.16, 0.14, INK.ORANGE, false);
+      ownerPart(-0.19, 1.65, side * 0.098, 0.016, 0.042, 0.046, INK.BLACK);
+    }
+    ownerPart(0, 0.75, 0, 0.32, 0.66, 0.55, INK.GREEN);
+    ownerPart(-0.169, 0.79, 0, 0.035, 0.48, 0.39, INK.ORANGE);
+    ownerPart(-0.193, 0.89, 0, 0.018, 0.12, 0.25, INK.BLACK, false);
+    ownerPart(0, 1.40, 0, 0.15, 0.094, 0.15, INK.ORANGE, false);
+    ownerPart(0, 1.49, 0, 0.36, 0.40, 0.38, INK.ORANGE, false);
+    ownerPart(-0.199, 1.58, 0, 0.023, 0.035, 0.15, INK.BLACK);
+    ownerPart(0, 1.80, 0, 0.38, 0.15, 0.42, INK.RED);
+    ownerPart(-0.22, 1.79, 0, 0.18, 0.045, 0.37, INK.RED);
     // 门口招牌
     box(cx, GY + 2.8, z2 + 0.22, 5.0, 0.8, 0.08, { noCollide: true, ink: INK.ORANGE, fill: true });
     // 门口三台冰柜
@@ -1334,6 +1488,11 @@ export function buildCampus(scene, world, random = Math.random) {
   //  + 顶面边缘一圈草线，远看是山、近看还是"纸上的山"。
   // ================================================================
   {
+    const box = (x, y, z, ...args) => B.box(x + HILL_DX, y, z + HILL_DZ, ...args);
+    const cyl = (x, y, z, ...args) => B.cyl(x + HILL_DX, y, z + HILL_DZ, ...args);
+    const cone = (x, y, z, ...args) => B.cone(x + HILL_DX, y, z + HILL_DZ, ...args);
+    const slab = (x1, z1, x2, z2, ...args) =>
+      B.slab(x1 + HILL_DX, z1 + HILL_DZ, x2 + HILL_DX, z2 + HILL_DZ, ...args);
     const H1 = GY + 2.4, H2 = GY + 4.8, H3 = GY + 7.2;
     const T1 = { x1: -100.0, x2: -77.5, z1: 23.5, z2: 52.5 };
     const T2 = { x1: -95.0, x2: -81.5, z1: 27.0, z2: 48.0 };
@@ -1525,7 +1684,7 @@ export function buildCampus(scene, world, random = Math.random) {
     };
 
     // ---- ① 东侧山脚：三段石墩爬上一级台地 ----
-    //   起点在围墙外 (-75.6, 37)，玩家翻过西墙就落在这一带。
+    //   起点设在东侧第一段石墩旁。
     //   0.85 / 1.60 / 2.40 三级，级差 0.75~0.8，跳高 1.11 够用。
     pillar(-76.4, 39.6, GY + 0.85, GY, 1.7);
     pillar(-77.0, 41.8, GY + 1.60, GY, 1.6);
@@ -1578,7 +1737,7 @@ export function buildCampus(scene, world, random = Math.random) {
     }
 
     // ---- 出口：山脚北侧的小吃街 ----
-    const ST = { x1: -103.0, x2: -89.0, z1: 5.0, z2: 19.0 };
+    const ST = STREET;
     const scx = (ST.x1 + ST.x2) / 2;
     slab(ST.x1, ST.z1, ST.x2, ST.z2, PY, 0.12, { ink: INK.BLACK });
     for (let z = ST.z1 + 1.6; z < ST.z2 - 0.1; z += 1.6) {
@@ -1881,22 +2040,6 @@ export function buildCampus(scene, world, random = Math.random) {
       }
       for (let k = 0; k < 3; k++) box(hx + 13.4, GY + k * 0.14, hz, 1.8, 0.13, 1.0, { ink: INK.BLUE });
       for (let k = 0; k < 2; k++) box(hx + 15.8, GY + k * 0.14, hz, 1.8, 0.13, 1.0, { ink: INK.BLUE });
-    }
-
-    // ---- 食堂收货口（北墙外：锁着的收货门 + 菜筐 + 手推车）----
-    {
-      const sx = -56, sz = 1.72;
-      box(sx, GY, sz, 1.6, 2.2, 0.14, { ink: INK.BLACK });
-      box(sx, GY, sz - 0.02, 1.8, 0.1, 0.24, { noCollide: true, ink: INK.BLACK });
-      box(sx, GY + 2.3, sz - 0.14, 1.4, 0.34, 0.06, { noCollide: true, ink: INK.RED, fill: true });
-      for (let i = 0; i < 6; i++) {
-        const bx = sx - 3.4 + (i % 3) * 0.8, bz = sz - 1.5 - Math.floor(i / 3) * 0.9;
-        box(bx, GY, bz, 0.7, 0.42, 0.62, { ink: INK.ORANGE });
-        box(bx, GY + 0.42, bz, 0.7, 0.06, 0.62, { noCollide: true, ink: INK.BLACK });
-      }
-      box(sx + 2.6, GY + 0.5, sz - 1.4, 1.4, 0.08, 0.9, { ink: INK.BLUE });
-      for (const s of [-1, 1]) cyl(sx + 2.6 + s * 0.5, GY + 0.22, sz - 1.85, 0.22, 0.1, { ink: INK.BLACK, seg: 10 });
-      box(sx + 2.6, GY + 0.5, sz - 0.95, 1.4, 0.5, 0.06, { noCollide: true, ink: INK.BLUE });
     }
 
     // ---- 北墙根灌木带（跳过狗洞与跳远助跑道）----
@@ -2250,11 +2393,11 @@ export function buildCampus(scene, world, random = Math.random) {
     farBuilding(-10, 152, 50, 15, 48, 13, 9, 'z');
     // 北墙外（跳远场地背后那一片）
     farBuilding(30, -62, 44, 16, 36, 10, 8, 'z');
-    farBuilding(-46, -58, 32, 14, 30, 8, 6, 'z');
     farBuilding(74, -56, 26, 14, 33, 9, 5, 'z');
     // 东墙外（操场东侧）
     farBuilding(152, 30, 18, 38, 34, 9, 7, 'x');
-    // 西墙外（后山再往西）
+    // 西墙外
+    farBuilding(NORTH_TOWER.x - HILL_DX - 25, NORTH_TOWER.z - HILL_DZ, 32, 14, 30, 8, 6, 'x');
     farBuilding(-150, 42, 16, 32, 30, 8, 6, 'x');
     farBuilding(-146, 82, 14, 26, 26, 7, 5, 'x');
 
@@ -2373,25 +2516,6 @@ export function buildCampus(scene, world, random = Math.random) {
     const r = box(x, y, z, 0.46, 0.05, 0.32, { dynamic: true, noCollide: true, ink });
     pickups.push({ name, pos: new THREE.Vector3(x, y, z), mesh: r.mesh, taken: false });
   };
-  // 小卖部柜台上的可乐。走近柜台按 F 购买。
-  const snackPos = new THREE.Vector3(SHOP.x2 - 1.5, GY + 1.12, (SHOP.z1 + SHOP.z2) / 2 + 2.2);
-  {
-    const r = box(snackPos.x, snackPos.y + 0.10, snackPos.z, 0.13, 0.25, 0.13,
-      { dynamic: true, noCollide: true, ink: INK.RED });
-    interactables.push({
-      id: 'shop-cola',
-      type: 'buy',
-      label: '买一瓶可乐',
-      mesh: r.mesh,
-      isNearby(player) {
-        const p = player.body.pos;
-        return Math.abs(p.y - snackPos.y) < 1.6 &&
-          Math.hypot(p.x - snackPos.x, p.z - snackPos.z) < 1.6;
-      },
-      interact() { return true; },
-    });
-  }
-
   // 食堂二楼杂物间的旧椅子。
   {
     const parts = [
@@ -2485,6 +2609,26 @@ export function buildCampus(scene, world, random = Math.random) {
         return true;
       }
 
+      let uprightX = s.x, uprightZ = s.z;
+      function tip(dx, dz, playerBody) {
+        const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+        dirs.sort(([ax, az], [bx, bz]) => (bx - ax) * dx + (bz - az) * dz);
+        const { x, z } = bin;
+        for (const [sx, sz] of dirs) {
+          const height = sx ? BIN_W : BIN_D;
+          const shift = (BIN_H - height) / 2;
+          if (!place(x + sx * shift, z + sz * shift, sx ? BIN_H : BIN_W, height,
+            sz ? BIN_H : BIN_D, playerBody)) continue;
+          uprightX = x;
+          uprightZ = z;
+          mesh.rotation.set(sz * Math.PI / 2, 0, -sx * Math.PI / 2);
+          bin.tipped = true;
+          marker.visible = false;
+          return true;
+        }
+        return false;
+      }
+
       const bin = {
         id: `hide-bin-${i}`, name: s.name,
         x: s.x, y, z: s.z, yaw: s.yaw, eyeY: BIN_EYE,
@@ -2500,24 +2644,22 @@ export function buildCampus(scene, world, random = Math.random) {
           if (Math.abs(p.y - bin.y) > 1.2 || Math.hypot(p.x - bin.x, p.z - bin.z) > 2.5 ||
             !world.hasLineOfSight({ x: p.x, y: p.y + 0.45, z: p.z },
               { x: bin.x, y: bin.y + 0.45, z: bin.z }, other => other === bounds)) return false;
-          const dx = bin.x - p.x, dz = bin.z - p.z;
-          const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-          dirs.sort(([ax, az], [bx, bz]) => (bx - ax) * dx + (bz - az) * dz);
-          for (const [sx, sz] of dirs) {
-            const height = sx ? BIN_W : BIN_D;
-            const shift = (BIN_H - height) / 2;
-            if (!place(bin.x + sx * shift, bin.z + sz * shift, sx ? BIN_H : BIN_W, height,
-              sz ? BIN_H : BIN_D, player.body)) continue;
-            mesh.rotation.set(sz * Math.PI / 2, 0, -sx * Math.PI / 2);
-            bin.tipped = true;
-            marker.visible = false;
-            return true;
-          }
-          return false;
+          return tip(bin.x - p.x, bin.z - p.z, player.body);
+        },
+        upend() {
+          bin.occupied = false;
+          marker.visible = false;
+          return bin.tipped || tip(-frontX, -frontZ);
+        },
+        standUp(player) {
+          if (!bin.tipped || !place(uprightX, uprightZ, BIN_W, BIN_H, BIN_D, player.body)) return false;
+          mesh.rotation.set(0, 0, 0);
+          bin.tipped = false;
+          return true;
         },
       };
       function canReach(player) {
-        const center = { x: bin.x, y: bin.y + BIN_EYE, z: bin.z };
+        const center = { x: bin.x, y: bin.tipped ? mesh.position.y : bin.y + BIN_EYE, z: bin.z };
         return world.hasLineOfSight(player.eye, center, other => other === bounds);
       }
       hideBins.push(bin);
@@ -2527,14 +2669,14 @@ export function buildCampus(scene, world, random = Math.random) {
         bin,
         mesh,
         collider: bounds,
-        canInteract: () => !bin.tipped,
         get label() {
+          if (bin.tipped) return `扶正垃圾桶（${s.name}）`;
           return bin.occupied ? `从垃圾桶里爬出来（${s.name}）` : `躲进垃圾桶（${s.name}） · Q 踢倒`;
         },
         isNearby(player) {
           if (player.hiddenIn === bin) return true;
           const p = player.body.pos;
-          return !bin.tipped && !bin.occupied && Math.abs(p.y - bin.y) < 1.2 &&
+          return !bin.occupied && Math.abs(p.y - bin.y) < 1.2 &&
             Math.hypot(p.x - bin.x, p.z - bin.z) < 1.5 && canReach(player);
         },
         interact() { return true; },
@@ -2554,47 +2696,36 @@ export function buildCampus(scene, world, random = Math.random) {
     sports,
     gate: gateL,                       // game.js 兼容：开门时隐藏 + 移除碰撞体
     gateL, gateR,
+    rearGate, rearTeacherSeat,
     gateSpot: new THREE.Vector3((GATE.x1 + GATE.x2) / 2, GY + 0.05, WALL.z2 - 1.8),
     holeSpot: new THREE.Vector3((HOLE.x1 + HOLE.x2) / 2, GY + 0.05, WALL.z1 + 1.2),
     // 翻墙点：站在砖基东侧（校园内）
-    lowWallSpot: new THREE.Vector3(WALL.x1 + 1.5, GY + 0.05, (LOW.z1 + LOW.z2) / 2),
+    lowWallSpot: new THREE.Vector3(WALL.x1 + 1.5, GY + 0.05, LOW.z2 - 2),
     lowWallTop: GY + LOW.baseH + CAP,
     // 翻过去之后落在墙外
-    lowWallOut: new THREE.Vector3(WALL.x1 - 1.6, GY + 0.05, (LOW.z1 + LOW.z2) / 2),
-    hillTop: new THREE.Vector3(HILL.x1 + 4.0, GY + 0.05, (HILL.z1 + HILL.z2) / 2),
-    // ---- 后山跑酷（v0.18）----
-    // 路线（绕山半圈，先上半山腰再下山）：
-    //   翻西墙落地 → 东侧台阶上一级台地 → 沿台地往南
-    //   → 南侧台阶上半山腰 → 沿半山腰往西、再往北绕到西北角
-    //   → 跳下半山腰（落差 2.4m，是路线的一部分，不算摔）
-    //   → 沿台地往西 → 北侧台阶下山 → 穿过牌坊进小吃街 → 跑到街北口算完
+    lowWallOut: new THREE.Vector3(WALL.x1 - 1.6, GY + 0.05, LOW.z2 - 2),
+    hillTop: hillPoint(HILL.x1 + 4, GY + 0.05, (HILL.z1 + HILL.z2) / 2),
+    // 后山跑酷从东侧山脚沿台地绕行，到小吃街北口结束。
     parkour: {
-      start: new THREE.Vector3(WALL.x1 - 1.6, GY + 0.05, 39.6),
+      start: hillPoint(-73.6, GY + 0.05, 39.6),
       checkpoints: [
-        { x: -75.0, y: GY + 0.05, z: 39.6, name: '山脚' },
-        { x: -80.0, y: GY + 2.45, z: 44.0, name: '一级台地' },
-        { x: -90.0, y: GY + 4.85, z: 45.0, name: '半山腰' },
-        { x: -97.0, y: GY + 2.45, z: 31.0, name: '西北坡' },
-        { x: -96.0, y: PY + 0.05, z: 14.0, name: '小吃街' },
-      ],
-      // 终点：小吃街北口那条红横幅（街是 z 5~19，玩家从南边的牌坊进来往北跑）。
-      // goalR 别给太大 —— 原来 3.2 会在离横幅还有 4 米多的地方就判定跑完，
-      // 人还没到线就"通关"了，观感很怪。现在收在 1.8，基本是走到线前一步才算。
-      goal: new THREE.Vector3(-96.0, PY + 0.05, 5.6),
+        [-75, GY + 0.05, 39.6, '山脚'],
+        [-80, GY + 2.45, 44, '一级台地'],
+        [-90, GY + 4.85, 45, '半山腰'],
+        [-97, GY + 2.45, 31, '西北坡'],
+        [-96, PY + 0.05, 14, '小吃街'],
+      ].map(([x, y, z, name]) => ({ x: x + HILL_DX, y, z: z + HILL_DZ, name })),
+      goal: hillPoint(-96, PY + 0.05, 5.6),
       goalR: 1.8,
-      // 山脚地面高度：落地时低于这个值才算"摔到了地上"（台阶之间的落差不算）
       groundY: GY,
-      street: { x1: -103.0, x2: -89.0, z1: 5.0, z2: 19.0 },
-      // 踩到山脚地面但不算"摔下去"的两块地方：
-      // ① 起点那片（翻墙落地 + 第一段石柱脚下）② 西北角下山段（路线本来就是从这儿回到地面）
-      // 别的地方从台地上掉到地面 = 掉下去了，扣时间 + 退回上一个检查点。
+      street: hillBounds(STREET),
       groundOK: [
-        { x1: -78.5, x2: -72.0, z1: 36.0, z2: 49.0 },     // 起点 / 东侧石柱脚下
-        { x1: -102.5, x2: -95.0, z1: 19.0, z2: 27.5 },    // 西北角下山段
-        { x1: -103.5, x2: -88.5, z1: 4.5, z2: 20.0 },     // 小吃街（地面高度和山脚一样）
-      ],
+        { x1: -78.5, x2: -72, z1: 36, z2: 49 },          // 起点 / 东侧石柱脚下
+        { x1: -102.5, x2: -95, z1: 19, z2: 27.5 },      // 西北角下山段
+        { x1: -103.5, x2: -88.5, z1: 4.5, z2: 20 },     // 小吃街
+      ].map(hillBounds),
     },
-    hill: HILL,
+    hill: hillBounds(HILL),
     wall: WALL, lowWall: LOW, hole: HOLE, gateGap: GATE,
     holeWire, holeLintel, holeLamp,
     equipmentRoom: MON,

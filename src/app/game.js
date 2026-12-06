@@ -178,6 +178,7 @@ export function createGame({ document, window, location, performance, requestAni
   let countdownRemaining = classDeadline === null ? classDuration : Math.max(0, classDeadline - Date.now());
   let countdownLast = performance.now();
   const recoveries = resumeCheckpoint?.recoveries ?? 0;
+  let backwallRecoveryHintSeen = !!resumeCheckpoint?.backwallRecoveryHintSeen;
   let questions = 0;
   let hidingVisits = 0;
   let checkpoint = resumeCheckpoint;
@@ -230,11 +231,52 @@ export function createGame({ document, window, location, performance, requestAni
     sound.cue('alert');
   }
 
-  // 按 G 把手持道具扔在地上（用户要求「按g可以把手持物品扔在地上」）。
-  // 只处理能扔的两样：废椅子、钳子。试卷和请假条是任务道具 —— 扔了就卡关，
-  // 与其让玩家扔掉关键证据再回头找，不如干脆不给扔。
-  // 扔出去的位置：身前 0.8 米，落到地面上（y 用玩家脚下的地面高度）。
+  const snackModels = new Map(campus.pickups.filter(item => item.itemId).map(item => [item.itemId, item.mesh]));
+  const snackFlights = [];
+  const snackPoint = new THREE.Vector3();
+  const snackSegment = new THREE.Vector3();
+
+  function updateSnackThrows(dt) {
+    for (let i = snackFlights.length - 1; i >= 0; i--) {
+      const { mesh, from, velocity } = snackFlights[i];
+      const t = (snackFlights[i].elapsed += dt);
+      snackPoint.copy(from).addScaledVector(velocity, t);
+      snackPoint.y -= 7 * t * t;
+      snackSegment.subVectors(snackPoint, mesh.position);
+      const length = snackSegment.length();
+      const contact = length > 1e-6
+        ? world.raycast(mesh.position, snackSegment.divideScalar(length), length + 1e-6)
+        : null;
+      if (contact || t >= 5) {
+        R.scene.remove(mesh);
+        snackFlights.splice(i, 1);
+        if (contact) {
+          sound.cue('step');
+          backwallRoute.distractAt(contact.point);
+        }
+      } else {
+        mesh.position.copy(snackPoint);
+        mesh.rotation.set(t * 11, t * 6, t * 8);
+      }
+    }
+  }
+
   function dropHeldItem() {
+    const selected = inventory.selectedItem();
+    const snack = snackModels.get(selected?.id);
+    if (snack) {
+      if (player.hiddenIn || player.climbing || office.escorting || pendingRecovery) return false;
+      if (!inventory.replaceSelected(null)) return false;
+      const mesh = snack.clone();
+      mesh.visible = true;
+      const from = player.eye;
+      const velocity = R.camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(13);
+      velocity.y += 1.8;
+      mesh.position.copy(from);
+      R.scene.add(mesh);
+      snackFlights.push({ mesh, from, velocity, elapsed: 0 });
+      return true;
+    }
     const p = player.body.pos;
     const drop = (id, label) => {
       if (!inventory.has(id)) return false;
@@ -415,7 +457,7 @@ export function createGame({ document, window, location, performance, requestAni
   }
   // 被抓 = 真死，不是"拎回座位继续"。没存过档就只能重来，
   // 存过档才让你选回存档点还是从头开始。
-  function die(reason) {
+  function die({ reason, source }) {
     if (ended) return;
     ended = reason;
     pendingRecovery = null;
@@ -431,7 +473,9 @@ export function createGame({ document, window, location, performance, requestAni
         onSelect: () => {
           if (updateCountdown()) return;
           const restore = onRestoreCheckpoint ?? (snapshot => reloadClassroomCheckpoint(window, location, snapshot));
-          if (!restore({ ...checkpoint, classDeadline, recoveries: recoveries + 1 })) {
+          const backwallRecoveryHintPending = source === 'backwall-teacher' && !backwallRecoveryHintSeen;
+          if (!restore({ ...checkpoint, classDeadline, recoveries: recoveries + 1,
+            backwallRecoveryHintSeen, backwallRecoveryHintPending })) {
             document.getElementById('ending-text').textContent = `${reason}\n\n存档暂时读不出来。`;
           }
         },
@@ -443,8 +487,8 @@ export function createGame({ document, window, location, performance, requestAni
   }
   // 被抓统一排队，由主循环打开结束面板。
   let pendingRecovery = null;
-  function caught(reason) {
-    pendingRecovery ??= reason;
+  function caught(reason, source) {
+    pendingRecovery ??= { reason, source };
   }
   const classroom = createClassroomBehavior({
     world, level: { ...level, students: level.students.filter(student => student !== level.opening.friend) },
@@ -472,7 +516,12 @@ export function createGame({ document, window, location, performance, requestAni
   const directorBehavior = createDirectorBehavior({ world, level, player, director, inventory, random: worldRandom, hallwayOpening: !legacyDebug, showDialogue, endGame: caught, onCue: notify, onFade: fadeText, onPursuit: directorPursuit, onHeat: (amount) => addHeatAmount(amount), isHidden: () => hidden });
   const backwallRoute = createBackwallRoute({
     scene: R.scene, campus, player, inventory, notify, random: worldRandom,
-    onWin: (route) => win(route), onCaught: caught, onFade: fadeText,
+    onWin: (route) => win(route),
+    onCaught(reason, source) {
+      if (inBin && !player.hiddenIn) { inBin = null; hidden = false; }
+      caught(reason, source);
+    },
+    onFade: fadeText,
     onNoise: () => sound.cue('gate'), onStep: () => sound.cue('patrol'),
     // 搜捕期间躲好（隔间门关上 / 钻进垃圾桶）他就看不见人。
     isHidden: () => hidden,
@@ -595,6 +644,18 @@ export function createGame({ document, window, location, performance, requestAni
         flightKeys.add(e.code);
         e.preventDefault();
       }
+      // 管理员（自由观察）模式按 P 复制相机坐标，和普通模式一致。
+      if (e.code === 'KeyP' && !e.repeat) {
+        const p = spectator.position;
+        const text = `${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${p.z.toFixed(2)}`;
+        const showCopyStatus = message => { copyStatus = `${message}  ${text}`; copyStatusUntil = performance.now() + 2000; };
+        if (window.navigator?.clipboard) window.navigator.clipboard.writeText(text).then(
+          () => showCopyStatus('坐标已复制'),
+          () => showCopyStatus('复制失败')
+        );
+        else showCopyStatus('剪贴板不可用');
+        e.preventDefault();
+      }
       return;
     }
     if (e.code === 'Escape' && !e.repeat && started && !ended) {
@@ -616,16 +677,15 @@ export function createGame({ document, window, location, performance, requestAni
       e.preventDefault();
     }
     if (e.code === 'KeyF') {
-      input.holdInteract = true;
-      if (!e.repeat) input.interact = true;
+      if (player.stunT <= 0) {
+        input.holdInteract = true;
+        if (!e.repeat) input.interact = true;
+      }
       e.preventDefault();
     }
     if (/^Digit[1-8]$/.test(e.code) && !e.repeat) { inventory.select(Number(e.code.slice(5)) - 1); e.preventDefault(); }
-    // G 扔掉手持道具（用户要求「按g可以把手持物品扔在地上」）。
-    // 只处理"能扔"的两样：废椅子、钳子。试卷和请假条是任务道具，扔了会卡关，
-    // 所以不响应 —— 与其让玩家扔掉关键证据再找不到，不如干脆不给扔。
-    if (e.code === 'KeyG' && !e.repeat) { dropHeldItem(); e.preventDefault(); }
-    if (e.code === 'KeyQ' && !e.repeat && !player.hiddenIn && !player.climbing && !office.escorting && target?.type === 'bin') {
+    if (e.code === 'KeyG' && !e.repeat && player.stunT <= 0) { dropHeldItem(); e.preventDefault(); }
+    if (e.code === 'KeyQ' && !e.repeat && player.stunT <= 0 && !player.hiddenIn && !player.climbing && !office.escorting && target?.type === 'bin') {
       if (target.bin.kick(player)) sound.cue('gate');
       e.preventDefault();
     }
@@ -701,10 +761,13 @@ export function createGame({ document, window, location, performance, requestAni
       id: 'office', x: (level.officeBounds.x1 + level.officeBounds.x2) / 2,
       z: (level.officeBounds.z1 + level.officeBounds.z2) / 2, label: '教师办公室', color: '#a01c28',
     });
-    if (rearWallKnown) markers.push({
-      id: 'back-wall', x: campus.lowWallSpot.x, z: campus.lowWallSpot.z, label: '翻墙点', color: '#d89e25',
-    });
-    else if (friendIntel === 'back') markers.push({
+    if (rearWallKnown) {
+      markers.push({
+        id: 'back-wall', x: campus.lowWallSpot.x, z: campus.lowWallSpot.z, label: '翻墙点', color: '#d89e25',
+      }, {
+        id: 'rear-gate', x: campus.rearGate.x, z: campus.rearGate.z, label: '后墙铁门', color: '#d89e25',
+      });
+    } else if (friendIntel === 'back') markers.push({
       id: 'back-wall-area', x: campus.lowWallSpot.x + 7, z: campus.lowWallSpot.z, label: '后墙一带', color: '#d89e25',
     });
     if (dogHoleKnown) markers.push({
@@ -781,8 +844,8 @@ export function createGame({ document, window, location, performance, requestAni
   let target = null;
 
   function updateTarget() {
-    target = null;
-    if (started) {
+    target = player.hiddenIn ? interactables.find(item => item.bin === player.hiddenIn) : null;
+    if (!target && started) {
       R.camera.updateMatrixWorld(true);
       R.camera.getWorldDirection(direction);
       raycaster.set(R.camera.position, direction);
@@ -833,7 +896,11 @@ export function createGame({ document, window, location, performance, requestAni
       'opening-note': inOpening() ? '瞄准后门边的朋友，按 F 投递' : '瞄准空处，按 F 投掷以转移注意',
     }[held.id];
     const hintEl = document.getElementById('held-item');
-    const hint = inventory.has('chair') ? '椅子 · 按 G 放下' : itemHint ? `${held.name} · ${itemHint}` : '';
+    let hint = itemHint ? `${held.name} · ${itemHint}` : '';
+    if (snackModels.has(held?.id)) {
+      const consumeHint = target ? '' : `按 F ${held.id === 'cola' ? '喝掉' : '吃掉'} · `;
+      hint = `${held.name} · ${consumeHint}按 G 投掷`;
+    } else if (inventory.has('chair')) hint = '椅子 · 按 G 放下';
     if (hintEl && hintEl.textContent !== hint) hintEl.textContent = hint;
   }
 
@@ -875,6 +942,10 @@ export function createGame({ document, window, location, performance, requestAni
     clearInput();
     start.classList.add('hide');
     if (playWake) wakeSequence.start();
+    if (resumeCheckpoint?.backwallRecoveryHintPending && !backwallRecoveryHintSeen) {
+      backwallRecoveryHintSeen = true;
+      fadeText('找个办法吸引他的注意力吧先');
+    }
   }
 
   function beginPlay() {
@@ -956,7 +1027,7 @@ export function createGame({ document, window, location, performance, requestAni
     hidden = concealed;
   }
 
-  // 按 F 钻桶 / 出桶。返回 true 表示这次按键被消费掉了。
+  // 按 F 钻桶、出桶或扶正垃圾桶。
   function useBin(bin) {
     if (player.hiddenIn) {
       const wasIn = player.hiddenIn;
@@ -969,6 +1040,12 @@ export function createGame({ document, window, location, performance, requestAni
       hidden = false;
       sound.cue('paper');
       notify(`从${wasIn.name}的垃圾桶里爬出来。`);
+      return true;
+    }
+    if (bin.tipped) {
+      const stoodUp = bin.standUp(player);
+      if (stoodUp) sound.cue('gate');
+      notify(stoodUp ? '垃圾桶扶正了。' : '立桶的位置被挡住了。');
       return true;
     }
     if (!player.enterBin(bin)) return false;
@@ -1242,7 +1319,7 @@ export function createGame({ document, window, location, performance, requestAni
       levelOfRisk = Math.max(levelOfRisk, 0.15);
     }
     if (office.attention > 0) { status = '办公室老师起疑 · 蹲下或应答'; levelOfRisk = office.attention / 1.75; }
-    if (routeState.warning) { status = '巡查老师发现了你 · 切断视线'; levelOfRisk = 0.65; }
+    if (routeState.warning) { status = '后墙老师发现了你 · 快跑'; levelOfRisk = 0.65; }
     if (['alerting', 'warning'].includes(classroomMode) || ['alerting'].includes(directorMode)) { status = '有人起疑 · 现在还能补救'; levelOfRisk = 0.55; }
     if (['chasing', 'searching'].includes(classroomMode) || ['chasing', 'searching'].includes(directorMode)) { status = '被盯上了！找遮挡或回教室'; levelOfRisk = 0.9; }
     // 老师正在攒注意值（还没满）：给个明确提示，玩家能看见自己快被发现了。
@@ -1372,7 +1449,7 @@ export function createGame({ document, window, location, performance, requestAni
     spectator.position.addScaledVector(flightMovement.normalize(), dt * (fast ? 28 : 9));
 
     const { x, y, z } = spectator.position;
-    coordinates.textContent = `相机坐标  X ${x.toFixed(2)}  Y ${y.toFixed(2)}  Z ${z.toFixed(2)}`;
+    coordinates.textContent = performance.now() < copyStatusUntil ? copyStatus : `相机坐标  X ${x.toFixed(2)}  Y ${y.toFixed(2)}  Z ${z.toFixed(2)}`;
   }
 
   function updateFootsteps(dt, audible) {
@@ -1443,12 +1520,13 @@ export function createGame({ document, window, location, performance, requestAni
     }
     const wall = campus.lowWallSpot;
     if (rearHelpReady && raid <= 0 && Math.abs(p.y - wall.y) < 1.4 &&
-        Math.hypot(p.x - wall.x, p.z - wall.z) < 8 && backwallRoute.openObservationWindow()) {
+        [wall, campus.rearGate].some(exit => Math.hypot(p.x - exit.x, p.z - exit.z) < 8) &&
+        backwallRoute.openObservationWindow()) {
       rearHelpReady = false;
       rearHelpUsed = true;
-      fadeText('巡查老师转开了，趁现在看看墙边。');
+      fadeText('后墙老师转开了，趁现在过去。');
     }
-    routeState = backwallRoute.update(dt, input.holdInteract && !office.escorting);
+    routeState = backwallRoute.update(dt, input.holdInteract && !office.escorting && player.stunT <= 0);
     if (endingSequence) return false;
     if (!pendingRecovery && !office.escorting) office.updateOffice(dt, elapsedPlay);
     office.updateDeskSearch(dt);
@@ -1507,6 +1585,7 @@ export function createGame({ document, window, location, performance, requestAni
       input.mouseDY = 0;
       return;
     }
+    if (!ended && !pendingRecovery) updateSnackThrows(dt);
     const openingFrame = inOpening();
     if (started && !dialogue && !ended && openingFrame) updateClassroomFrame(dt, elapsed);
     const atHallwayEntry = !openingFrame && hallwayPhase === 'waiting';
@@ -1515,7 +1594,7 @@ export function createGame({ document, window, location, performance, requestAni
       if (!updateFreePlayFrame(dt, elapsed)) return;
     }
     updateTarget();
-    if (started && !dialogue && !ended && !pendingRecovery && !office.escorting && !player.climbing && input.interact) {
+    if (started && !dialogue && !ended && !pendingRecovery && !office.escorting && !player.climbing && player.stunT <= 0 && input.interact) {
       if (openingFrame) {
         if (opening.active && !opening.interact(target) && target?.type === 'seat') target.interact(player);
       } else if (target === level.hallwayGate && target) {
@@ -1526,15 +1605,15 @@ export function createGame({ document, window, location, performance, requestAni
         useBin(target.bin);
       } else if (target?.type === 'deskSearch') {
         office.startDeskSearch(target);
-      } else if (target?.type === 'buy') {
-        if (inventory.has('cola')) {
-          speak('小卖部阿姨', '你兜里已经有一瓶了。');
-        } else if (!inventory.add('cola', '可乐')) {
-          speak('小卖部阿姨', '你没地方装了。');
-        }
       } else if (target?.interact) {
         const changed = target.interact(player);
         if (changed && target.type === 'item') sound.cue('paper');
+        if (!changed && snackModels.has(target.id)) notify('背包满了。');
+      } else if (!target && snackModels.has(inventory.selectedItem()?.id)) {
+        const { id, name } = inventory.selectedItem();
+        inventory.replaceSelected(null);
+        sound.cue('paper');
+        notify(`${id === 'cola' ? '喝掉了' : '吃掉了'}${name}。`);
       } else sports.action();
       updateTarget();
     }
@@ -1577,7 +1656,7 @@ export function createGame({ document, window, location, performance, requestAni
       dialogue: dialogue ? { speaker: dialogue.speaker, text: dialogue.text, options: dialogue.options.map(o => o.text),
         disabledOptions: dialogue.options.flatMap((option, index) => option.disabled ? [index] : []) } : null,
       player: { position: player.body.pos.toArray(), velocity: player.body.vel.toArray(), yaw: player.yaw,
-        pitch: player.pitch, crouching: player.crouching, sitting: player.sitting, pinned: !!player.pinned,
+        pitch: player.pitch, crouching: player.crouching, sitting: player.sitting, pinned: !!player.pinned, stunned: player.stunT > 0,
         // noiseRadius 是 NPC 听觉的唯一输入（见 src/core/player.js）。暴露出来才能验证
         // "跳跃比跑步更响"这类改动 —— 不然只能隔着整个校园猜老师为什么回头。
         noiseRadius: player.noiseRadius, jumpNoiseT: player.jumpNoiseT },

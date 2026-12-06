@@ -5,7 +5,8 @@ import { makeBody } from './physics.js';
 import { clamp } from './util.js';
 
 const G = 26;
-const WALK = 3.3, RUN = 5.6, CROUCH_SPEED = 1.85;
+export const PLAYER_RUN_SPEED = 5.6;
+const WALK = 3.3, CROUCH_SPEED = 1.85;
 const JUMP = 7.6;               // 约 1.1m 起跳高度
 const STAND_H = 1.75;
 const CROUCH_H = 0.64;          // 给桌斗下方留出 0.03m 净空
@@ -55,6 +56,7 @@ export class Player {
     this.climbing = null;
     // 躲进垃圾桶里时记下桶的数据（见 enterBin）。null = 没躲。
     this.hiddenIn = null;
+    this.stunT = 0;
     // 站在体育课队伍里时的钉子：{ x, y, z, yaw }。null = 没站队。
     // 站队限制站位，躲藏时由垃圾桶的碰撞决定可移动范围。
     this.pinned = null;
@@ -91,7 +93,7 @@ export class Player {
     return true;
   }
 
-  leaveBin() {
+  leaveBin({ force = false } = {}) {
     const bin = this.hiddenIn;
     if (!bin) return false;
     const b = this.body;
@@ -119,7 +121,18 @@ export class Player {
       b.onGround = false;
       return true;
     }
-    return false;
+    if (!force) return false;
+    // 桶已被掀开，四周受阻时留在原处并保持蹲姿。
+    bin.occupied = false;
+    this.hiddenIn = null;
+    this.eyeH = EYE_CROUCH;
+    return true;
+  }
+
+  stun(duration) {
+    this.stunT = Math.max(this.stunT, duration);
+    this.body.vel.x = this.body.vel.z = 0;
+    this.jumpBuf = 0;
   }
 
   climbTo(destination, clearance = 0.45, duration = 0.55) {
@@ -157,6 +170,7 @@ export class Player {
     this.seatExit = null;
     if (this.hiddenIn) this.hiddenIn.occupied = false;
     this.hiddenIn = null;
+    this.stunT = 0;
     this.pinned = null;
     // 传送会清掉跳跃动静 —— 否则传送后残留的 14 米噪声会让远处的 NPC
     // 突然"听见"一个根本不存在的声音（探针里表现为传送到操场后
@@ -199,6 +213,21 @@ export class Player {
   update(dt, input) {
     const b = this.body;
     this.hitClassroomDesk = false;
+
+    if (this.stunT > 0) {
+      this.stunT = Math.max(0, this.stunT - dt);
+      this.jumpNoiseT = Math.max(0, this.jumpNoiseT - dt);
+      input.jump = false;
+      if (!this.sitting && !this.climbing && !this.hiddenIn) {
+        b.vel.y -= G * dt;
+        this.world.moveBody(b, dt);
+        this.wasAirborne = !b.onGround;
+      }
+      this.camera.rotation.order = 'YXZ';
+      this.camera.rotation.set(this.pitch, this.yaw, this.stunT * 0.24);
+      this.camera.position.set(b.pos.x, b.pos.y + this.eyeH, b.pos.z);
+      return;
+    }
 
     // ---- 视角 ----
     this.yaw -= input.mouseDX * 0.0023;
@@ -292,7 +321,7 @@ export class Player {
     // ---- 水平移动 ----
     // 扛着废椅子时整体降速（CARRY_SLOW）：椅子是翻墙路线的关键道具，
     // 但"扛着大件东西还能跑得一样快"不真实，也让她/老师有抓到的机会。
-    const speed = (this.crouching ? CROUCH_SPEED : (input.run ? RUN : WALK)) * (this.carrying ? CARRY_SLOW : 1);
+    const speed = (this.crouching ? CROUCH_SPEED : (input.run ? PLAYER_RUN_SPEED : WALK)) * (this.carrying ? CARRY_SLOW : 1);
     const k = 1 - Math.exp(-ACCEL * dt);
     b.vel.x += (wx * speed - b.vel.x) * k;
     b.vel.z += (wz * speed - b.vel.z) * k;

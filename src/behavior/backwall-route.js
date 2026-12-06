@@ -1,467 +1,347 @@
 import * as THREE from '../../vendor/three/three.module.js';
-import { buildTeacher, setTeacherPointing, setTeacherWalking } from '../actors/npc.js';
+import { buildBackwallTeacher, setBackwallTeacherPose } from '../actors/npc.js';
 import { createNpcNavigation } from '../actors/npc-navigation.js';
-import { makeBody } from '../core/physics.js';
-import { INK } from '../presentation/render.js';
+import { PLAYER_RUN_SPEED } from '../core/player.js';
 import { createSearchRhythm, advance as advanceSearch, inDanger } from './search-rhythm.js';
 
-// 后墙老师速度：正常走路恢复原速，追人（奔跑）设为玩家跑速（5.6）的 0.9 倍。
-const PATROL_SPEED = 1.35;
-const CHASE_SPEED = 5.04;
+const WALK_SPEED = 2.1;
+const CHASE_SPEED = PLAYER_RUN_SPEED * 0.9;
 const RAID_SPEED = 7.4;
-// 搜捕期间的抓捕半径：平时是 CATCH_RANGE（1.4m），搜捕时放宽到 1.6m。
-const RAID_CATCH = 1.6;
-// 平时的抓捕半径。
-// 【用户 m11575】「现在后墙老师碰到人要过几秒才能抓，导致一直贴着玩家但是抓不到，
-// 抓人距离改长或者抓人碰到就死都行」——
-// 原来平时是 `distance < 1.05 && visible()` 再站 0.35 秒。两个问题叠在一起：
-//   ① 追人时 A* 的 reach 就是 1.0（见 chase()），他本来就停在 1.0~1.25 米，
-//      刚好卡在 1.05 这条线外面；
-//   ② 玩家一直在动，1.05 米内连续站满 0.35 秒几乎凑不齐。
-// 结果就是他贴着玩家一路小跑、看起来已经"碰到"了，却怎么都不判死。
-// 现在改成 1.4 米 + 碰到即抓（和搜捕用同一套 canTouch 障碍判定，不会隔墙抓）。
 const CATCH_RANGE = 1.4;
+const RAID_CATCH = 1.6;
+const TRANSFORM_DISTANCE = 8;
+const RISE_SECONDS = 0.65;
+const TRANSFORM_SECONDS = 1.35;
+const LOOK_SECONDS = 3;
+const JUMP_RANGE = 5;
+const JUMP_SECONDS = 0.68;
+const JUMP_HEIGHT = 1.8;
 const CUT_SECONDS = 5;
-const WALL_HINT_X = -70;
-const WALL_HINT_Z = 36.94;
 const WALL_HINT_RADIUS = 16;
-// ---- 翻找的可疑度 ----
-// 完美搜索（黄区都松了手）只加这一处容器自己的 heat（2~6，见 campus.js 的 spots）。
-// 没完全成功（按穿了黄区、东西撞响）额外加 RACKET_HEAT 一点。
-// 原来这里是每次响 +12 且进度清零，等于一处失手就要重翻两遍还赔 12，
-// 比"翻完三处"还贵 —— 玩家干脆不看黄条一路按到底反而更亏，节奏设计失效。
 const RACKET_HEAT = 3;
-// 同一处容器最多记 2 次响声代价。
 const RACKET_MAX_PER_SPOT = 2;
-// ---- 追猎（searching）----
-// 用户要求（m09947）：searching 不再是"走到最后看见的位置、站 2.6 秒没人就回家"，
-// 这个状态本身就代表"你已经被发现了"。他会一直朝你当前的位置追，
-// 只有满足下面任一条件才放弃：
-//   ① 拉开 SEARCH_GIVE_UP（10 米）并且当前视锥里看不见你；
-//   ② 你躲进隔间 / 垃圾桶 / 蹲进花坛（isHidden）；
-//   ③ 你已经翻到墙外。
-const SEARCH_GIVE_UP = 10;
-const RETURN_SPEED = 2.1;
-// 回原位规划的迭代上限。默认 PLAN_BUDGET 是 4000（为搜捕时的帧率压出来的），
-// 但"绕过整栋楼回家"要走 231 格、要扩展上万个格子 —— 4000 次迭代全花在
-// 贴着墙的格子上，最后返回"最接近目标"的贴墙点，路径长度 1，人顶着墙原地踏步
-// （实测把老师引到食堂内部再躲进垃圾桶，他卡在 (-65.61, 28.50) 65 秒不动）。
-// 实测 12000 就够（46ms 首次），24000 更稳（19ms，因为 A* 收敛后提前 break）。
-// 只在 returning 状态用，且目标固定、不每帧重算，所以不会影响搜捕帧率。
 const RETURN_PLAN_BUDGET = 24000;
+const TEACHER_ID = 'backwall-teacher';
 
 export function createBackwallRoute({ scene, campus, player, inventory, notify, onWin, onCaught, onFade = () => {}, onNoise = () => {}, onStep = () => {}, onHeat = () => {}, onRacket = () => {},
-  // 玩家是否躲在完全看不见的地方（隔间门关上 / 钻进垃圾桶）。搜捕期间唯一有效的退路。
   isHidden = () => false, random = Math.random }) {
   const world = player.world;
   const wallX = campus.wall.x1;
+  const rearGate = campus.rearGate;
   const chairs = campus.pickups.filter(pickup => pickup.name === '椅子');
-
-  // ---- 狗洞（北墙，器材室/监控室拿钳子剪铁网）----
   const hole = campus.hole;
   const holeX = (hole.x1 + hole.x2) / 2;
   const holeZ = campus.wall.z1;
-  // 器材室的 11 个容器。钳子藏在哪一个由 pliersIndex 决定，开局和重开时重新掷。
   const spots = campus.searchSpots;
 
-  // ---- 实体巡查老师：只巡逻西墙翻墙点 ----
-  const home = new THREE.Vector3(-68.5, 0.05, 28.5);
-  const waypoints = [home, new THREE.Vector3(-68.5, 0.05, 47)];
-  const teacher = buildTeacher(scene, { position: home, ink: INK.BLUE, pants: true, glasses: true, rotationY: Math.PI });
-  const body = makeBody(teacher.position, 0.3, 1.75, 0.45);
-  body.pos = teacher.position;
-  // 搜捕时他要穿过整个校园追人，光靠 moveTo 的直线位移会被墙挡住。
-  // 这里挂一套 A* 网格（和主任、食堂阿姨同一套），只在 raidT > 0 时用。
-  // doors 传空数组：他在户外区域活动，不需要推门（教学楼的门由主任和老师负责）。
-  const nav = createNpcNavigation({ world, actor: teacher, doors: [], students: [], floorY: 0 });
-  let raidPath = [], raidRepath = 0;
-  // 追丢之后走回原位用的路径（A*）。和 raidPath 分开存：
-  // 搜捕随时可能打断回程，两套路径混用会互相清空。
-  // 四个状态各一套（巡逻 / 追人 / 回程 / 搜捕），互不清空 ——
-  // 搜捕随时可能插进来，回程走一半又可能重新发现玩家。
-  const patrolPath = { path: [], repath: 0 };
-  const chasePath = { path: [], repath: 0 };
-  const returnPath = { path: [], repath: 0 };
+  const home = campus.rearTeacherSeat;
+  const homeYaw = -Math.PI / 2;
+  const teacher = buildBackwallTeacher(scene, { position: home, rotationY: homeYaw });
+  const nav = createNpcNavigation({ world, actor: teacher, doors: [], students: [], floorY: home.y });
+  const { body } = nav;
   const eye = new THREE.Vector3();
   const playerEye = new THREE.Vector3();
-  const lastSeen = new THREE.Vector3();
-  const moveTarget = new THREE.Vector3();
+  const movementGoal = new THREE.Vector3();
+  const soundTarget = new THREE.Vector3();
+  const jumpFrom = new THREE.Vector3();
+  const jumpTarget = new THREE.Vector3();
+  const jumpSample = new THREE.Vector3();
+  const jumpBody = { pos: jumpSample, halfW: 0.38, height: 3.3 };
+  let path = [];
+  let repath = 0;
 
-  // 状态
   let carriedChair = null;
   let crossedWall = false;
+  let crossedGate = false;
   let escaped = false;
+  let rearGateEscaped = false;
   let wallHintShown = false;
-  let previousX = player.body.pos.x;
-  // 翻找：每处容器各自记进度，翻完就进 opened；钳子藏在 spots[pliersIndex]。
+  const previousPosition = player.body.pos.clone();
   const opened = new Set();
   let pliersIndex = 0;
-  let searchTarget = null;   // 当前正在翻的那处（用于 getState / 进度条文案）
+  let searchTarget = null;
   let search = 0;
-  // 每处容器响过几次（决定这次响声还收不收可疑度）。
   const racketCount = new Map();
-  // 翻找的节奏状态：白条推进 + 中间一段黄色危险区，走到黄区必须松一次手，
-  // 一路按过去就会响（onRacket → 老师盘问）。每换一处容器重掷一次。
   let rhythm = createSearchRhythm(random);
   let cut = 0;
   let wireOpened = false;
   let holeEscaped = false;
-  let mode = 'patrolling';
-  let waypoint = 1;
-  let wait = 0;
-  let timer = 0;
-  let lost = 0;
-  let closeTime = 0;
-  let cooldown = 0;
-  let stepClock = 0;
-  // 全校搜捕剩余秒数。> 0 时他不再守着西墙那片地（inPatrolArea），
-  // 而是穿过整个校园朝玩家赶，速度用 RAID_SPEED，贴到 RAID_CATCH 直接判死。
-  let raidT = 0;
 
-  function distanceToPlayer() {
-    return Math.hypot(player.body.pos.x - teacher.position.x, player.body.pos.z - teacher.position.z);
+  let mode = 'sitting';
+  let stage = 1;
+  let locked = false;
+  let modeElapsed = 0;
+  let chaseDistance = 0;
+  let observationWindow = 0;
+  let raidT = 0;
+  let stepClock = 0;
+  let jumpCooldown = 0;
+  let pose = 'sitting';
+  setBackwallTeacherPose(teacher, { pose });
+
+  function changeMode(next) {
+    mode = next;
+    modeElapsed = 0;
+    path = [];
+    repath = 0;
+    body.vel.set(0, 0, 0);
   }
-  function face(position) {
-    teacher.rotation.y = Math.atan2(teacher.position.x - position.x, teacher.position.z - position.z);
+
+  function animate(next, dt, progress = 0, speed = 0) {
+    pose = next;
+    setBackwallTeacherPose(teacher, { pose, stage, dt, progress, speed });
   }
-  function visible() {
-    // 躲好了就看不见 —— 包括蹲在花坛里（砖沿 0.62 米，蹲下只露头顶）。
-    // 这条不光是搜捕期间的事：搜捕结束后他还挂在 chasing 状态上，
-    // 会顺着最后位置走进花坛，贴到 1 米内。实测不判 hidden 的话，
-    // 搜捕结束那一帧（t=20.25）玩家就被"后墙巡查老师抓住了"。
-    if (isHidden()) return false;
-    eye.copy(teacher.position).y += 1.55;
-    playerEye.copy(player.body.pos);
-    playerEye.y += player.crouching ? 0.55 : 1.4;
-    return world.hasLineOfSight(eye, playerEye);
-  }
-  // 搜捕期间能不能"伸手抓到你"。
-  // 用户 (m11234)「全校搜捕老是被后墙老师隔墙抓了，修一下 bug，不要只看距离，
-  // 加一个障碍物判定」—— 原来 raid 分支里只有 `distance <= RAID_CATCH`，
-  // 只要水平距离进了 1.6 米就当场判死，哪怕中间隔着一堵墙 / 一排砖沿：
-  // 他在墙那头、你在墙这头，两个人贴着一堵 0.3 米厚的墙站着，距离 0.8 米，
-  // 照样"被抓住了"。搜捕是全校园跑动，这种贴墙相遇几乎每局都会发生。
-  //
-  // 判据：胸前一条 + 膝下一条，两条都不能被挡。
-  //   · 只用一条眼位射线不够 —— 蹲在 0.62 米花坛砖沿后面时，眼位射线正好从
-  //     砖沿上方掠过去（1.55 → 0.55），看起来"看得见"，但人根本够不着。
-  //   · 加一条膝下的低位射线（0.55 → 0.15）就能把矮墙 / 砖沿 / 垃圾桶壁挡住。
-  // 注意这里**不判 isHidden()** —— 躲藏点的判定在上面的分支里已经提前 return 了，
-  // 走到这一步说明没躲，只是中间隔着东西。
-  function canTouch() {
-    const p = player.body.pos;
-    if (Math.abs(p.y - teacher.position.y) > 1.6) return false;
-    eye.set(teacher.position.x, teacher.position.y + 1.35, teacher.position.z);
-    playerEye.set(p.x, p.y + (player.crouching ? 0.55 : 1.30), p.z);
-    if (!world.hasLineOfSight(eye, playerEye)) return false;
-    eye.y = teacher.position.y + 0.45;
-    playerEye.y = p.y + 0.18;
-    return world.hasLineOfSight(eye, playerEye);
-  }
-  function inPatrolArea() {
-    const p = player.body.pos;
-    return p.y < 4 && p.x > wallX - 0.5 && p.x < -57 && p.z > 23 && p.z < 53;
-  }
-  function canDetect() {
-    if (cooldown > 0 || escaped || !inPatrolArea() || !visible()) return false;
-    const p = player.body.pos;
-    const dx = p.x - teacher.position.x, dz = p.z - teacher.position.z;
-    const distance = Math.hypot(dx, dz);
-    // 视距放大：蹲 4.5 / 扛椅子 18 / 空手 16。原来 3.2/12/10.5 太近，
-    // 玩家在西墙外侧来回走他都不抬头。
-    const range = player.crouching ? 4.5 : carriedChair ? 18 : 16;
-    if (distance > range) return false;
-    // 视野锥放宽到 0.02（约 ±89°），基本是"正前方整个半圆"。
-    const forward = (-Math.sin(teacher.rotation.y) * dx - Math.cos(teacher.rotation.y) * dz) / (distance || 1);
-    return forward > 0.02;
-  }
-  function alert(silent = false) {
-    if (mode === 'alerting' || mode === 'chasing') return;
-    mode = 'alerting';
-    timer = 1.25;
-    closeTime = 0;
-    lastSeen.copy(player.body.pos);
-    face(lastSeen);
-    setTeacherPointing(teacher, true);
-    // 全校搜捕时由 game.js 统一喊一句，这里静默（否则三个人抢同一个位置说话）。
-    // 台词走中央（他在说话），提示走右上（系统告诉你先躲开）。
-    if (!silent) {
-      notify('后墙老师：那边那位同学，放下东西！');
-      notify('先躲开视线，别急着翻墙。');
+
+  function walk(target, speed, dt, reach = 0.35, budget, canStop) {
+    let moved = 0;
+    repath -= dt;
+    if (repath <= 0) {
+      path = nav.plan(target, reach, canStop, budget);
+      repath = 0.25;
     }
+    // 快速追逐在一帧内可以走过多个短路径点，仍逐段经过物理碰撞。
+    let remaining = dt;
+    while (remaining > 0.0001) {
+      const next = path[0] ?? target;
+      const distance = nav.distance(next);
+      if (!path.length && distance < 0.06) break;
+      if (path.length && distance < 0.025) {
+        path.shift();
+        continue;
+      }
+      const stepTime = Math.min(remaining, distance / speed);
+      const x = teacher.position.x, z = teacher.position.z;
+      nav.step(next, speed, stepTime);
+      moved += Math.hypot(teacher.position.x - x, teacher.position.z - z);
+      remaining -= stepTime;
+      if (!path.length || nav.distance(next) > 0.025) break;
+      path.shift();
+    }
+    animate(moved > 0.001 ? 'walking' : 'standing', dt, 0, moved / dt);
+    if (moved > 0.001 && nav.distance(player.body.pos) < 24 && stepClock <= 0) {
+      onStep();
+      stepClock = speed >= CHASE_SPEED ? 0.4 : 0.85;
+    }
+    return moved;
   }
-  // 全校搜捕专用入口：不再守着西墙那片地，直接进入 chasing 并朝玩家赶。
-  // 和 alert() 的区别是"跳过站定瞪人的 1.25 秒" + "不看视线也不看区域"。
-  function startRaid(silent = false, raidSeconds = 0) {
-    raidT = Math.max(raidT, raidSeconds > 0 ? raidSeconds : 20);
-    raidPath = [];
-    raidRepath = 0;
-    closeTime = 0;
-    lost = 0;
-    lastSeen.copy(player.body.pos);
-    if (mode !== 'chasing') {
-      mode = 'chasing';
-      setTeacherPointing(teacher, false);
+
+  function canDetect() {
+    if (observationWindow > 0 || isHidden() || player.hiddenIn || inventory.selectedItem()?.id === 'broom') return false;
+    const p = player.body.pos;
+    // 西墙沿线和食堂与小卖部之间的巷口，以地面层为限。
+    const alongWall = p.x > wallX && p.x < -66 && p.z > 10 && p.z < 46;
+    const betweenBuildings = p.x >= -66 && p.x < -60 && p.z > 34 && p.z < 40;
+    if (Math.abs(p.y - home.y) > 1.65 || !(alongWall || betweenBuildings)) return false;
+    eye.copy(teacher.position).y += mode === 'sitting' ? 1.17 : 1.55;
+    playerEye.copy(p).y += player.crouching ? 0.55 : 1.4;
+    return world.hasLineOfSight(eye, playerEye);
+  }
+
+  function canTouch(target, range, ignoreBox, from = teacher.position) {
+    if (Math.abs(target.y - from.y) > 1.4 || Math.hypot(target.x - from.x, target.z - from.z) > range) return false;
+    const ignore = ignoreBox ? box => box === ignoreBox : undefined;
+    eye.copy(from).y += 1.25;
+    playerEye.set(target.x, target.y + 0.6, target.z);
+    if (!world.hasLineOfSight(eye, playerEye, ignore)) return false;
+    eye.y = from.y + 0.45;
+    playerEye.y = target.y + 0.18;
+    return world.hasLineOfSight(eye, playerEye, ignore);
+  }
+
+  function beginChase(silent = false) {
+    if (locked) return;
+    locked = true;
+    chaseDistance = 0;
+    if (mode === 'sitting') changeMode('alerting');
+    else if (mode !== 'rising') changeMode('chasing');
+    else mode = 'alerting';
+    if (!silent) onFade('诶！那边那个同学！干什么的，过来');
+  }
+
+  function startRaid(silent, seconds) {
+    raidT = Math.max(raidT, seconds > 0 ? seconds : 20);
+    if (!locked && mode !== 'raiding' && mode !== 'raid-rising') {
+      changeMode(mode === 'sitting' || mode === 'rising' ? 'raid-rising' : 'raiding');
     }
     if (!silent) notify('后墙老师：全校搜捕，墙外也别待了。');
   }
 
-  function moveTo(target, speed, dt) {
-    moveTarget.copy(target);
-    face(moveTarget);
-    const dx = moveTarget.x - teacher.position.x, dz = moveTarget.z - teacher.position.z;
-    const distance = Math.hypot(dx, dz);
-    body.vel.x = distance > 0.05 ? dx / distance * speed : 0;
-    body.vel.z = distance > 0.05 ? dz / distance * speed : 0;
-    body.vel.y -= 20 * dt;
-    world.moveBody(body, dt);
+  function distractAt(position) {
+    if (escaped || locked || raidT > 0 || !position || nav.distance(position) > 24) return false;
+    const surface = world.groundBelow(position.x, position.y + 0.15, position.z, 4);
+    if (Math.abs(surface - teacher.position.y) > 1.4) return false;
+    soundTarget.set(position.x, surface, position.z);
+    if (mode === 'sitting') changeMode('rising');
+    else if (mode !== 'rising') changeMode('investigating');
+    return true;
   }
-  // ---- 统一的 A* 移动 ----
-  // 用户反馈（m10426）："后墙老师寻路逻辑不合理，有点像是取直线，所以就不管撞墙了一直卡墙"。
-  // 根因：patrol / chasing / searching 三个状态原来都调 moveTo() ——
-  // 那个函数只是"朝目标方向给速度"，完全不看中间有没有墙。
-  // 他被引到教学楼或食堂那边之后，目标方向就固定指向墙面，
-  // body.vel 有值、位移为 0，看起来就是"卡墙"。真正走 A* 的只有 returning 和搜捕分支。
-  // 现在统一走这里：nav.plan 出一串网格点，nav.step 沿路走。
-  // 三个状态各用一套 path 变量（见文件头的 patrolPath / chasePath / returnPath），
-  // 互不清空 —— 搜捕随时可能插进来。
-  function walkPath(state, target, speed, dt, reach, budget) {
-    state.repath -= dt;
-    // budget 非空 = 回原位这种"目标固定、可能要绕整栋楼"的规划。
-    // 这类路径一次要 19ms（231 格），不能每 0.4 秒重算 —— 只在路径走完、
-    // 或者目标挪了 0.6 米以上时才重规划。追人必须按节流重算（玩家一直在动）。
-    const goalMoved = !state.goal || Math.hypot(state.goal.x - target.x, state.goal.z - target.z) > 0.6;
-    const needPlan = budget
-      ? (!state.path.length || goalMoved)
-      : (state.repath <= 0 || !state.path.length);
-    if (needPlan) {
-      state.repath = 0.4;
-      state.goal = { x: target.x, z: target.z };
-      state.path = budget ? nav.plan(target, reach, () => true, budget) : nav.plan(target, reach);
-      // 规划不出来（目标在楼上 / 被围死 / 不在导航网格上）才退回直线 ——
-      // 至少别站桩，剩下的交给物理把墙挡掉。
-      if (!state.path.length) state.path = [{ x: target.x, y: target.y, z: target.z }];
+
+  function catchPlayer() {
+    onCaught('跑？你跑不过我你信不信', TEACHER_ID);
+  }
+
+  function sampleJump(t) {
+    const travel = THREE.MathUtils.smoothstep(t, 0.14, 0.87);
+    jumpSample.lerpVectors(jumpFrom, jumpTarget, travel);
+    jumpSample.y += 4 * JUMP_HEIGHT * travel * (1 - travel);
+    return jumpSample;
+  }
+
+  function beginJump() {
+    const p = player.body.pos;
+    const dx = -Math.sin(player.yaw), dz = -Math.cos(player.yaw);
+    jumpFrom.copy(teacher.position);
+    for (const lead of [1.1, 0.85, 1.35]) {
+      const x = p.x + dx * lead, z = p.z + dz * lead;
+      const floor = world.groundBelow(x, Math.max(p.y, jumpFrom.y) + 0.18, z, 1.8);
+      if (Math.abs(floor - jumpFrom.y) > 0.38 || Math.abs(floor - p.y) > 0.75) continue;
+      jumpTarget.set(x, floor, z);
+      if (!canTouch(p, 1.65, undefined, jumpTarget)) continue;
+      const samples = Math.ceil(Math.max(24, nav.distance(jumpTarget) / 0.12));
+      let clear = true;
+      for (let i = 1; i <= samples; i++) {
+        sampleJump(i / samples);
+        if (!world.overlapsBody(jumpBody)) continue;
+        clear = false;
+        break;
+      }
+      if (!clear) continue;
+      changeMode('jumping');
+      nav.face(jumpTarget);
+      animate('jumping', 0);
+      return true;
     }
-    while (state.path.length && nav.distance(state.path[0]) <= 0.25) state.path.shift();
-    // 路径被吃点阈值吃空、但人还没到目标 —— 补一个直线点。
-    // 不补的话会死锁：nav.plan(target, reach) 的 reach（0.5）大于吃点阈值（0.25），
-    // 规划出的最后一点落在 0.25~0.5 之间被吃掉，path 变空、next 为 undefined、
-    // 人原地停住；下一帧重新规划还是同一条路径，于是永久站桩
-    // （实测改 A* 后自然巡逻卡在 z=46.58，离 waypoint 47 只差 0.42）。
-    if (!state.path.length) {
-      const rest = Math.hypot(target.x - teacher.position.x, target.z - teacher.position.z);
-      if (rest > 0.25) state.path = [{ x: target.x, y: target.y, z: target.z }];
+    return false;
+  }
+
+  function updateJump(dt) {
+    // 桶可以在老师起跳后才藏入。结束这次跳跃后转为步行掀桶。
+    const progress = Math.min(1, modeElapsed / JUMP_SECONDS);
+    teacher.position.copy(sampleJump(progress));
+    animate('jumping', dt, progress);
+    if (progress < 1) return;
+    body.onGround = true;
+    jumpCooldown = 1.05;
+    changeMode('chasing');
+    nav.face(player.body.pos);
+    if (!isHidden() && !player.hiddenIn && canTouch(player.body.pos, 2.6)) {
+      player.stun(0.5);
+      changeMode('landing');
+      animate('standing', dt);
     }
-    const next = state.path[0];
-    if (next) nav.step(next, speed, dt);
-    else { body.vel.x = 0; body.vel.z = 0; }
+    onStep();
   }
-  // ---- 追人（chasing / searching）----
-  function chase(dt) {
-    const target = visible() ? player.body.pos : lastSeen;
-    walkPath(chasePath, target, CHASE_SPEED, dt, 1.0);
-  }
-  function patrol(dt) {
-    if (wait > 0) {
-      wait -= dt;
-      face({ x: teacher.position.x + 5, z: teacher.position.z });
-      body.vel.x = body.vel.z = 0;
-      if (wait <= 0) { waypoint = 1 - waypoint; patrolPath.path = []; patrolPath.repath = 0; }
+
+  function updatePursuit(dt) {
+    const p = player.body.pos;
+    const bin = player.hiddenIn;
+    const hidden = !!bin || isHidden();
+    const speed = stage === 2 ? CHASE_SPEED * 3 : raidT > 0 ? RAID_SPEED : CHASE_SPEED;
+    if (bin && stage === 2 && locked) {
+      movementGoal.set(bin.x, bin.y, bin.z);
+      if (canTouch(movementGoal, CATCH_RANGE, bin.collider)) {
+        bin.upend();
+        player.leaveBin({ force: true });
+        catchPlayer();
+      } else {
+        walk(movementGoal, speed, dt, 0.9, undefined,
+          point => canTouch(movementGoal, RAID_CATCH, bin.collider, point));
+      }
       return;
     }
-    const target = waypoints[waypoint];
-    if (Math.hypot(target.x - teacher.position.x, target.z - teacher.position.z) < 0.3) {
-      wait = 1.8;
+    if (stage === 2 && !hidden && jumpCooldown <= 0 && nav.distance(p) <= JUMP_RANGE && beginJump()) return;
+    if (!hidden && canTouch(p, raidT > 0 && !locked ? RAID_CATCH : CATCH_RANGE)) {
+      catchPlayer();
       return;
     }
-    // 巡逻也走 A*：他回到巡逻状态时可能还在教学楼/食堂那一侧，
-    // 直线朝 (-68.5, 28.5) 或 (-68.5, 47) 走会顶在墙上原地踏步
-    // （实测卡在 (-68.48, 38.10) 十几秒不动，y 正常、朝向正常、附近也没有碰撞体 ——
-    //  就是直线被食堂西墙那条走廊卡住）。
-    walkPath(patrolPath, target, PATROL_SPEED, dt, 0.5);
-  }
-  // ---- 追丢之后走回原位 ----
-  // 用户要求（m10282）：玩家离开视野后，NPC 要"寻路"回初始位置。
-  // 原来 searching 放弃后直接切回 patrolling，而 patrol() 用的是直线 moveTo ——
-  // 他可能已经被引到校园中段甚至食堂那边，直线朝 (-68.5, 28.5) 走会顶在教学楼外墙上
-  // 原地踏步（那一片本来就没有巡逻点，只有两段 z 方向的直线）。
-  // 这里给他一条真正的 A* 回程路径；走回原地才恢复巡逻。
-  function returnHome(dt) {
-    const target = waypoints[0];
-    // 到达阈值必须比 nav.plan 的接近半径（0.5）大一点 —— 否则规划出的最后一点
-    // 落在离原位 0.5 米处、被 while 吃掉后 path 变空、人停在 0.54 米处，
-    // 而这里判 0.4 永远不成立 → 卡在 returning 状态不动（实测死锁）。
-    if (Math.hypot(target.x - teacher.position.x, target.z - teacher.position.z) <= 0.9) {
-      mode = 'patrolling';
-      waypoint = 1;
-      wait = 0.6;
-      returnPath.path = [];
-      returnPath.repath = 0;
-      patrolPath.path = [];
-      patrolPath.repath = 0;
+    if (hidden && !locked && nav.distance(p) <= 1) {
+      animate('standing', dt);
       return;
     }
-    walkPath(returnPath, target, RETURN_SPEED, dt, 0.5, RETURN_PLAN_BUDGET);
+    const moved = walk(p, speed, dt, 0.8, undefined,
+      point => canTouch(p, CATCH_RANGE, bin?.collider, point));
+    if (locked && stage === 1) {
+      chaseDistance += moved;
+      if (chaseDistance >= TRANSFORM_DISTANCE) {
+        changeMode('transforming');
+        animate('transforming', 0);
+      }
+    }
   }
-  let observationWindow = 0;
+
+  function seatTeacher() {
+    changeMode('sitting');
+    teacher.position.copy(home);
+    teacher.rotation.y = homeYaw;
+    stage = 1;
+    locked = false;
+    chaseDistance = 0;
+    jumpCooldown = 0;
+    animate('sitting', 0);
+  }
+
   function updateTeacher(dt) {
-    cooldown = Math.max(0, cooldown - dt);
     raidT = Math.max(0, raidT - dt);
     observationWindow = Math.max(0, observationWindow - dt);
-    const beforeX = teacher.position.x, beforeZ = teacher.position.z;
-    if (raidT > 0) {
-      // ---- 全校搜捕：全校园范围追人，不看区域、不看视线、抓到直接判死 ----
-      // 用户原话："全校搜捕期间，所有 NPC 都会自动往你这边赶并且获得大量的移动速度加成，
-      // 而且找到你了不会触发各自的对话，你是直接死的"。
-      if (mode !== 'chasing') { mode = 'chasing'; setTeacherPointing(teacher, false); }
-      lastSeen.copy(player.body.pos);
-      lost = 0;
-      const distance = distanceToPlayer();
-      // 躲好了（隔间门关上 / 钻进垃圾桶）= 他找不到人，在附近转圈。
-      // 这条必须放在判距离之前，否则他会隔着桶壁抓人。
-      // 注意 moveTo 是 (target, speed, dt) 三个参数 —— 传错位数会把 dt 顶成 7.4，
-      // 重力项 20*dt 一步就把 body 的 y 甩到几百万。
-      if (isHidden()) {
-        closeTime = 0;
-        // 走 A* 而不是直线 moveTo：玩家可能蹲在花坛里，花坛四面是 0.62 米砖沿，
-        // 只有北面留了 1.5 米豁口。直线 moveTo 会被砖沿顶住，人卡在花坛外干瞪眼
-        // （实测最近只能到 9.7 米）。走 A* 他会从豁口真的绕进来，走到最后看见
-        // 的位置就站住四处看 —— 这就是"躲花坛"的代价：他会进来找你，只是找不到。
-        raidRepath -= dt;
-        if (raidRepath <= 0 || !raidPath.length) {
-          raidRepath = 0.45;
-          raidPath = nav.plan(lastSeen, 1.0);
-          if (!raidPath.length && distance > 1.2) raidPath = [{ x: lastSeen.x, y: lastSeen.y, z: lastSeen.z }];
-        }
-        while (raidPath.length && nav.distance(raidPath[0]) <= 0.25) raidPath.shift();
-        const hiddenNext = raidPath[0];
-        if (hiddenNext) nav.step(hiddenNext, RAID_SPEED, dt);
-        else { body.vel.x = 0; body.vel.z = 0; }
-        const movedHidden = Math.hypot(teacher.position.x - beforeX, teacher.position.z - beforeZ) > 0.001;
-        setTeacherWalking(teacher, movedHidden, RAID_SPEED, dt);
-        stepClock -= dt;
-        if (movedHidden && distanceToPlayer() < 24 && stepClock <= 0) {
-          onStep();
-          stepClock = 0.4;
-        }
-        return;
-      }
-      if (distance <= RAID_CATCH && canTouch()) {
-        body.vel.x = body.vel.z = 0;
-        closeTime += dt;
-        if (closeTime >= 0.05) {
-          closeTime = 0;
-          mode = 'patrolling';
-          onCaught('全校搜捕中被后墙巡查老师抓住了。');
-        }
-      } else {
-        closeTime = 0;
-        // 用 A* 而不是 moveTo：他要从西墙外一路穿过校园（可能翻过台阶、绕过教学楼）。
-        raidRepath -= dt;
-        const p = player.body.pos;
-        if (raidRepath <= 0 || !raidPath.length) {
-          raidRepath = 0.45;
-          raidPath = nav.plan(p, RAID_CATCH - 0.35);
-          if (!raidPath.length && distance > 1) raidPath = [{ x: p.x, y: p.y, z: p.z }];
-        }
-        while (raidPath.length && nav.distance(raidPath[0]) <= 0.25) raidPath.shift();
-        const next = raidPath[0];
-        if (next) nav.step(next, RAID_SPEED, dt);
-        else moveTo(p, RAID_SPEED, dt);
-      }
-      const movingRaid = Math.hypot(teacher.position.x - beforeX, teacher.position.z - beforeZ) > 0.001;
-      setTeacherWalking(teacher, movingRaid, RAID_SPEED, dt);
-      stepClock -= dt;
-      if (movingRaid && distanceToPlayer() < 24 && stepClock <= 0) {
-        onStep();
-        stepClock = 0.4;
-      }
-      return;
-    }
-    if (mode === 'patrolling') {
-      if (observationWindow <= 0 && canDetect()) alert();
-      else patrol(dt);
-    } else if (mode === 'alerting') {
-      face(player.body.pos);
-      timer -= dt;
-      if (!visible()) {
-        mode = 'searching'; timer = 2.6; setTeacherPointing(teacher, false);
-      } else if (timer <= 0) {
-        mode = 'chasing'; setTeacherPointing(teacher, false);
-      }
-    } else if (mode === 'chasing') {
-      // 追人阶段：看得见就一直记位置；丢视线 0.65 秒就转 searching（追猎）。
-      // 注意 searching 现在不再是"放弃"而是"继续追"，所以这里转过去是加强不是减弱。
-      if (visible()) { lastSeen.copy(player.body.pos); lost = 0; }
-      else lost += dt;
-      const distance = distanceToPlayer();
-      // 碰到就抓（不再要求站满 0.35 秒）—— 见文件头 CATCH_RANGE 的注释。
-      // canTouch() 保证不会隔墙 / 隔砖沿抓人。
-      // 【必须额外判 isHidden】canTouch() 只看"中间有没有东西"，不看"你躲没躲"。
-      // 而 visible() 是判 hidden 的。原来用 `distance < 1.05 && visible()` 时，
-      // 玩家在 chasing 中途钻进垃圾桶，下一帧就 visible=false、抓不到。
-      // 换成 canTouch() 之后这条保护没了 —— 桶壁是 noCollide 的装饰，
-      // 两条射线都能穿过去，玩家钻进桶里照样会被抓。
-      if (distance <= CATCH_RANGE && !isHidden() && canTouch()) {
-        body.vel.x = body.vel.z = 0;
-        onCaught('后墙巡查老师抓住了你。\n观察他的朝向，等巡逻空档再搬椅子或翻墙。');
-      } else {
-        closeTime = 0;
-        chase(dt);
-      }
-      if (lost > 0.65) { mode = 'searching'; timer = 2.6; }
-    } else if (mode === 'searching') {
-      // ---- 追猎：这个状态就是"你已经暴露了" ----
-      // 原来的实现是"走到 lastSeen 站 2.6 秒，到点没抓着就回巡逻"——
-      // 玩家只要跑快一点，看着他走到你刚才站的位置，然后两个人一起松口气。
-      // 现在改成真正的追逐：一直朝玩家当前位置追，只有三条路能让他放弃
-      // （见文件头 SEARCH_GIVE_UP 的注释）。
-      if (isHidden()) {
-        // 躲进隔间 / 垃圾桶 / 蹲花坛：找不到人，寻路走回原位。
-        mode = 'returning';
-        wait = 0;
-      } else if (player.body.pos.x < wallX) {
-        // 已经翻到墙外了，追不到 —— 也得走回去，别在原地发呆。
-        mode = 'returning';
-        wait = 0;
-      } else {
-        const distance = distanceToPlayer();
-        const seen = visible();
-        if (seen) { lastSeen.copy(player.body.pos); lost = 0; }
-        // 满足"拉开 10 米 + 看不见"才放人。
-        if (distance >= SEARCH_GIVE_UP && !seen) {
-          mode = 'returning';
-          wait = 0;
-        } else if (distance <= CATCH_RANGE && !isHidden() && canTouch()) {
-          // 追上就是抓 —— 和 chasing 用同一套判定（碰到即抓，不站桩）。
-          // isHidden 同 chasing：躲进桶 / 隔间 / 蹲花坛就不该被抓住。
-          body.vel.x = body.vel.z = 0;
-          onCaught('后墙巡查老师抓住了你。\n他看见你之后就一路追到底 —— 得先切断视线再跑。');
-        } else {
-          closeTime = 0;
-          // 看得见就追实时位置；看不见就追最后一次看见的位置（他"往那边去了"）。
-          // 走 A* —— 追猎同样会跨校园，直线会卡墙（见 chase() 的注释）。
-          chase(dt);
-        }
-      }
-    } else if (mode === 'returning') {
-      // 追丢了：用 A* 走回原位（不是直线 —— 他可能已经被引到食堂那边，
-      // 直线朝 (-68.5, 28.5) 会顶在墙上原地踏步）。走到才恢复巡逻。
-      // 回程途中照常能发现人 —— 否则玩家只要把他引出来一次，
-      // 就能大摇大摆跟着他背后翻墙。
-      if (canDetect()) alert();
-      else returnHome(dt);
-    }
-    const moving = Math.hypot(teacher.position.x - beforeX, teacher.position.z - beforeZ) > 0.001;
-    // searching 仍按追击速度算步态和脚步声，
-    // 否则腿在原地慢慢挪、脚步声还是巡逻的 0.95 秒一拍，看着像滑行。
-    const hunting = mode === 'chasing' || mode === 'searching';
-    const gaitSpeed = mode === 'returning' ? RETURN_SPEED : hunting ? CHASE_SPEED : PATROL_SPEED;
-    setTeacherWalking(teacher, moving, gaitSpeed, dt);
+    jumpCooldown = Math.max(0, jumpCooldown - dt);
     stepClock -= dt;
-    if (moving && distanceToPlayer() < 18 && stepClock <= 0) {
-      onStep();
-      stepClock = hunting ? 0.55 : 0.95;
+    modeElapsed += dt;
+
+    if (locked && stage === 1 && player.hiddenIn) {
+      locked = false;
+      chaseDistance = 0;
+      changeMode(raidT > 0 ? 'raiding' : 'returning');
+    }
+    if ((mode === 'raiding' || mode === 'raid-rising') && raidT <= 0) changeMode('returning');
+    if ((mode === 'sitting' || mode === 'returning' || mode === 'raiding') && canDetect()) beginChase();
+
+    switch (mode) {
+      case 'sitting':
+        teacher.rotation.y = homeYaw + (observationWindow > 0 ? Math.PI / 2 : 0);
+        break;
+      case 'alerting':
+      case 'raid-rising':
+      case 'rising':
+        nav.face(locked || raidT > 0 ? player.body.pos : soundTarget);
+        animate('rising', dt, modeElapsed / RISE_SECONDS);
+        if (modeElapsed >= RISE_SECONDS) changeMode(locked ? 'chasing' : raidT > 0 ? 'raiding' : 'investigating');
+        break;
+      case 'chasing':
+      case 'raiding':
+        updatePursuit(dt);
+        break;
+      case 'transforming':
+        animate('transforming', dt, modeElapsed / TRANSFORM_SECONDS);
+        if (modeElapsed >= TRANSFORM_SECONDS) {
+          stage = 2;
+          changeMode('chasing');
+          animate('standing', dt);
+        }
+        break;
+      case 'jumping':
+        updateJump(dt);
+        break;
+      case 'landing':
+        if (player.stunT <= 0) {
+          changeMode('chasing');
+          updatePursuit(dt);
+        }
+        break;
+      case 'investigating':
+        if (nav.distance(soundTarget) <= 0.75 && Math.abs(teacher.position.y - soundTarget.y) <= 0.45) {
+          changeMode('observing');
+          nav.face(soundTarget);
+          animate('standing', dt);
+        } else walk(soundTarget, WALK_SPEED, dt, 0.45, RETURN_PLAN_BUDGET);
+        break;
+      case 'observing':
+        teacher.rotation.y += dt * 0.95;
+        if (modeElapsed >= LOOK_SECONDS - 1e-6) changeMode('returning');
+        break;
+      case 'returning':
+        if (nav.distance(home) <= 0.35 && Math.abs(teacher.position.y - home.y) <= 0.4) seatTeacher();
+        else walk(home, WALK_SPEED, dt, 0.25, RETURN_PLAN_BUDGET);
+        break;
     }
   }
 
@@ -503,6 +383,27 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
     },
     interact() {
       notify(inventory.has('pliers') ? '保持靠近并按住 F。剪网会发出响声，松开后进度保留。' : '先去器材室（操场东南角）拿钳子。');
+    },
+  };
+
+  const gateInteractable = {
+    id: 'rear-gate', type: 'door', label: '打开后墙铁门', mesh: rearGate.mesh,
+    get collider() { return rearGate.collider; },
+    canInteract() { return !rearGate.opened; },
+    isNearby() {
+      const p = player.body.pos;
+      if (rearGate.opened || player.hiddenIn || p.x <= wallX || p.x - wallX >= 2.5 ||
+          p.z <= rearGate.z1 || p.z >= rearGate.z2 || Math.abs(p.y - home.y) >= 1.5) return false;
+      return world.hasLineOfSight(player.eye, { x: wallX, y: home.y + 1.4, z: p.z },
+        box => box === rearGate.collider);
+    },
+    interact() {
+      if (!this.isNearby()) return false;
+      rearGate.setOpen(true);
+      nav.clearCache();
+      repath = 0;
+      onNoise();
+      return true;
     },
   };
 
@@ -589,8 +490,6 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
   }
 
   function update(dt, holding) {
-    if (!escaped) updateTeacher(dt);
-
     // 器材室翻找：按住 F 累积到该容器自己的 secs 才出结果。
     // 同时只翻一处（手只有一双）。
     // 松手不清零 —— 现在松手是"必要操作"（黄区里必须松一次），
@@ -660,19 +559,30 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
     }
 
     const p = player.body.pos;
-    const inWallGap = p.z > campus.lowWall.z1 && p.z < campus.lowWall.z2;
-    if (!wallHintShown && Math.abs(p.y - campus.lowWallTop) < 2 &&
-        Math.hypot(p.x - WALL_HINT_X, p.z - WALL_HINT_Z) < WALL_HINT_RADIUS) {
+    const lowWall = campus.lowWall;
+    const wallSpot = campus.lowWallSpot;
+    if (!wallHintShown && !locked && p.x > wallX && p.z > lowWall.z1 && p.z < lowWall.z2 &&
+        Math.abs(p.y - campus.lowWallTop) < 2 && Math.hypot(p.x - wallSpot.x, p.z - wallSpot.z) < WALL_HINT_RADIUS) {
       wallHintShown = true;
       onFade('后墙还是太高了，在附近找个东西踮脚好了');
     }
-    if (p.x >= wallX || !inWallGap) crossedWall = false;
-    if (previousX >= wallX && p.x < wallX && inWallGap && p.y >= campus.lowWallTop - 0.001) crossedWall = true;
-    previousX = p.x;
-    if (!escaped && crossedWall && p.x < wallX - 0.6) {
-      escaped = true;
-      onWin('后墙 · 翻墙');
+    if (p.x >= wallX) {
+      crossedWall = false;
+      crossedGate = false;
+    } else if (previousPosition.x >= wallX) {
+      const crossing = (previousPosition.x - wallX) / (previousPosition.x - p.x);
+      const y = THREE.MathUtils.lerp(previousPosition.y, p.y, crossing);
+      const z = THREE.MathUtils.lerp(previousPosition.z, p.z, crossing);
+      crossedWall = z > lowWall.z1 && z < lowWall.z2 && y >= campus.lowWallTop - 0.001;
+      crossedGate = rearGate.opened && z > rearGate.z1 && z < rearGate.z2 && Math.abs(y - home.y) < 1.5;
     }
+    previousPosition.copy(p);
+    if (!escaped && !holeEscaped && (crossedWall || crossedGate) && p.x < wallX - 0.6) {
+      escaped = true;
+      rearGateEscaped = crossedGate;
+      onWin(crossedGate ? '后墙 · 铁门' : '后墙 · 翻墙');
+    }
+    if (!escaped && !holeEscaped) updateTeacher(dt);
 
     const carried = !!carriedChair;
     const placed = chairAtWall();
@@ -696,10 +606,7 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
       searchInDanger: searching ? inDanger(rhythm, searchProgress) : false,
       cutting,
       cut: cut / CUT_SECONDS, wireOpened, holeEscaped,
-      // searching 也算"被发现了"：它现在是真追猎（一直追到你拉开 10 米 + 断视线），
-      // 不再是"走两步就回家"。状态行该一直提醒玩家，可疑度记账也该认这一档。
-      warning: mode === 'alerting' || mode === 'chasing' || mode === 'searching',
-      teacherMode: mode,
+      ...teacherState(),
       teacher: { x: teacher.position.x, y: teacher.position.y, z: teacher.position.z, rotationY: teacher.rotation.y },
       progress,
       label: cutting ? `剪开铁网 ${Math.round(progress * 100)}%` : '',
@@ -712,36 +619,35 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
   }
   rollPliers();
 
-  // 搜捕结束后 3 秒被 game.js 调用：直接拎回原位。
-  // 他在西墙外守墙，玩家躲进教学楼里时 A* 进不了楼，
-  // 会贴着墙根一直走 —— 瞬移回原位比在墙外徘徊好看。
+  function teacherState() {
+    return {
+      warning: locked,
+      teacherMode: mode, teacherStage: stage, teacherPose: pose, chaseDistance, raidT,
+      observationRemaining: mode === 'observing' ? Math.max(0, LOOK_SECONDS - modeElapsed) : 0,
+      distractionTarget: ['rising', 'investigating', 'observing'].includes(mode) && raidT <= 0
+        ? soundTarget.toArray() : null,
+      jumpTarget: mode === 'jumping' ? jumpTarget.toArray() : null,
+      rearGateOpen: rearGate.opened, rearGateEscaped,
+    };
+  }
+
   function goHome() {
-    teacher.position.copy(home);
-    body.vel.set(0, 0, 0);
-    body.pos.set(home.x, home.y, home.z);
-    body.onGround = true;
-    teacher.rotation.y = Math.PI;
-    setTeacherPointing(teacher, false);
-    mode = 'patrolling'; waypoint = 1; wait = 0; timer = 0; lost = 0; closeTime = 0;
-    raidT = 0; raidPath = []; raidRepath = 0;
-    patrolPath.path = []; patrolPath.repath = 0;
-    chasePath.path = []; chasePath.repath = 0;
-    returnPath.path = []; returnPath.repath = 0;
-    lastSeen.copy(home);
+    raidT = 0;
+    if (mode === 'raiding' || mode === 'raid-rising') changeMode('returning');
   }
 
   function reset() {
-    teacher.position.copy(home);
-    body.vel.set(0, 0, 0);
-    teacher.rotation.y = Math.PI;
-    setTeacherPointing(teacher, false);
-    mode = 'patrolling'; waypoint = 1; wait = 0; timer = 0; lost = 0; closeTime = 0; cooldown = 5; stepClock = 0;
-    raidT = 0; raidPath = []; raidRepath = 0;
-    patrolPath.path = []; patrolPath.repath = 0;
-    chasePath.path = []; chasePath.repath = 0;
-    returnPath.path = []; returnPath.repath = 0;
+    seatTeacher();
+    raidT = 0;
+    observationWindow = 0;
+    stepClock = 0;
     crossedWall = false;
-    previousX = player.body.pos.x;
+    crossedGate = false;
+    escaped = false;
+    rearGateEscaped = false;
+    rearGate.setOpen(false);
+    nav.clearCache();
+    previousPosition.copy(player.body.pos);
     search = 0;
     searchTarget = null;
     rhythm = createSearchRhythm(random);
@@ -750,18 +656,23 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
     rollPliers();
   }
 
-  const teacherTarget = { id: 'backwall-teacher', type: 'person', label: '后墙巡查老师', mesh: teacher };
+  const teacherTarget = { id: TEACHER_ID, type: 'person', label: '后墙老师', mesh: teacher };
   return {
-    interactables: [...spotInteractables, wire, ...chairPickups, teacherTarget],
+    interactables: [...spotInteractables, wire, gateInteractable, ...chairPickups, teacherTarget],
     getCheckpointState: () => ({
       carriedChairId: carriedChair?.id,
       placedChairs: chairs.filter(chair => chair.dropped).map(chair => [chair.id, chair.pos.toArray()]),
       wallHintShown, opened: [...opened], pliersIndex, racketCount: [...racketCount], cut, wireOpened,
+      rearGateOpen: rearGate.opened,
     }),
     restoreCheckpoint(state) {
       if (!state) return;
       ({ pliersIndex, cut, wireOpened } = state);
       wallHintShown = !!state.wallHintShown;
+      if (state.rearGateOpen) {
+        rearGate.setOpen(true);
+        nav.clearCache();
+      }
       const legacyId = 'backwall-chair-pickup';
       const dropped = new Map(state.placedChairs ?? (state.placed ? [[legacyId, state.chairPosition]] : []));
       const carriedId = state.carriedChairId ?? (state.carried ? legacyId : null);
@@ -781,20 +692,20 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
     update,
     reset,
     goHome,
-    // 全校搜捕：直接进警戒，台词由 game.js 统一喊（silent）。
-    alarm: () => alert(true),
-    // 搜捕专用：不再守着西墙，跨校园 A* 追人 + 抓到即死。
+    alarm: () => beginChase(true),
     raid: (silent = true, raidSeconds = 0) => startRaid(silent, raidSeconds),
+    distractAt,
     dropChair,
     openObservationWindow() {
-      if (mode !== 'patrolling' || raidT > 0) return false;
+      if (mode !== 'sitting' || raidT > 0) return false;
       observationWindow = 5;
       return true;
     },
     getProgress: () => chairAtWall() ? 1 : carriedChair ? 0.5 : 0,
     getState: () => ({
+      ...teacherState(),
       carried: !!carriedChair, placed: chairAtWall(), mode, wireOpened, teacher: teacher.position.toArray(),
-      pliersIndex, opened: [...opened], raidT,
+      pliersIndex, opened: [...opened],
     }),
   };
 }
