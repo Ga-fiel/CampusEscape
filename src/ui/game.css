@@ -17,7 +17,23 @@
   .inventory-slot .number { position: absolute; left: 4px; top: 2px; font-size: 11px; }
   .inventory-slot .item { display: flex; align-items: center; justify-content: center;
     height: 100%; padding: 10px 2px 2px; font-size: 12px; text-align: center; }
-  @media (max-width: 520px) { .inventory-slot { width: 9vw; height: 9vw; max-width: 44px; max-height: 44px; } }
+  @media (max-width: 720px) {
+    #inventory { gap: 2px; padding: 3px; }
+    .inventory-slot { width: min(52px, calc((100vw - 36px) / 12)); height: 45px; }
+    .inventory-slot .item { font-size: 10px; overflow-wrap: anywhere; }
+  }
+  #snack-stock { position: fixed; right: 18px; bottom: 88px; display: flex; gap: 5px; pointer-events: none; }
+  #snack-stock > div { position: relative; min-width: 54px; min-height: 46px; padding: 5px 8px;
+    border: 1px solid #1d2b6e; border-radius: 4px; background: #f4f1e6; color: #1d2b6e; font-size: 13px; }
+  #snack-stock b { position: absolute; bottom: 3px; right: 5px; }
+  #fps { position: fixed; bottom: 4px; right: 8px; color: white; text-shadow: 0 1px 3px #000;
+    font: 11px monospace; pointer-events: none; }
+  #dread-blackout { position: fixed; inset: 0; z-index: 29; background: #000; pointer-events: none;
+    visibility: hidden; mask-image: radial-gradient(circle, transparent 0%, black 0%); }
+  #dread-blackout.active { visibility: visible; animation: dread-close 1.5s ease-in both; }
+  @property --dread-opening { syntax: '<percentage>'; inherits: false; initial-value: 100%; }
+  #dread-blackout.active { mask-image: radial-gradient(circle, transparent var(--dread-opening), black calc(var(--dread-opening) + 8%)); }
+  @keyframes dread-close { from { --dread-opening: 100%; } to { --dread-opening: -8%; } }
   #held-item { position: fixed; left: 50%; bottom: 89px; transform: translateX(-50%);
     width: max-content; max-width: 90vw; padding: 5px 10px; border-radius: 5px;
     background: #f4f1e6; color: #1d2b6e; font-size: 13px; text-align: center; pointer-events: none; }
@@ -34,20 +50,25 @@
   #objective:empty, #route-progress:empty { display: none; }
   #top-hud.show-ending-objective { z-index: 31; visibility: hidden; }
   #top-hud.show-ending-objective #objective { visibility: visible; }
-  #route-progress, #suspicion { font-variant-numeric: tabular-nums; }
-  #suspicion { font-weight: 700; text-align: right; }
+  #route-progress { font-variant-numeric: tabular-nums; }
+  #dread-wrap { width: 168px; padding: 4px 6px 5px; background: transparent; color: #572688;
+    border: 1px solid #7742ad; }
+  #dread-label { display: flex; justify-content: space-between; font-size: 11px; margin-bottom: 3px; }
+  #dread-bar { height: 8px; border: 1px solid #7742ad; overflow: hidden; }
+  #dread-fill { height: 100%; width: 0%; background: #8145ba; transition: width .15s linear; }
+  #dread-wrap.dread-broken { position: relative; animation: dread-break .48s ease-out both; }
+  #dread-wrap.dread-broken::before, #dread-wrap.dread-broken::after {
+    content: ''; position: absolute; inset: -11px -8px; background: #352756;
+    clip-path: polygon(37% 0, 43% 39%, 40% 43%, 50% 63%, 46% 71%, 59% 100%, 49% 71%, 53% 62%, 44% 44%, 46% 40%);
+    filter: drop-shadow(1px 0 #fffdf4); pointer-events: none; }
+  #dread-wrap.dread-broken::after { transform: translate(8%, -7%) scale(.72) rotate(-68deg); }
+  @media (prefers-reduced-motion: reduce) {
+    #dread-wrap.dread-broken { animation: none; }
+  }
+  @keyframes dread-break { 35% { transform: translate(5px, -4px) rotate(-9deg); }
+    to { opacity: 0; transform: translate(12px, 24px) rotate(14deg) scale(.86); } }
   #class-countdown { font-weight: 700; font-variant-numeric: tabular-nums; }
-  /* 全局可疑度（0~100）：所有 NPC 的注意值、翻器材室、办公室起疑都会往里加。
-     一直显示在右上角，涨到 100 就是全校都盯着你。 */
-  #heat-wrap { width: 168px; padding: 4px 6px 5px; }
-  #heat-lab { display: flex; justify-content: space-between; font-size: 10px;
-    letter-spacing: 1px; opacity: .7; margin-bottom: 3px; }
-  #heat-bar { height: 8px; border: 1.5px solid #1d2b6e; border-radius: 2px;
-    background: rgba(244,241,230,.75); overflow: hidden; }
-  #heat-fill { height: 100%; width: 0%; background: #a01c28; transition: width .1s linear; }
-  #heat-wrap.warm #heat-fill { background: #d4641c; }
-  #heat-wrap.hot { border: 1.5px solid #a01c28; }
-  #heat-wrap.hot #heat-fill { background: #a01c28; }
+
   /* 老师的注意值（0~100）：涨满就追杀。放在可疑度下面一条细条，
      平时 0 就完全看不见，涨起来才显形。 */
   #notice-wrap { width: 148px; padding: 4px 6px 5px; }
@@ -159,6 +180,9 @@
   #ending { display: none; position: fixed; inset: 0; background: rgba(244,241,230,.96);
     z-index: 30; align-items: center; justify-content: center; text-align: center; color: #1d2b6e; }
   #ending.open { display: flex; }
+  #ending.dream-ending { background: #000; color: #fff; }
+  #ending.dream-ending > div { animation: dream-ending-reveal .65s ease-out both; }
+  @keyframes dream-ending-reveal { from { opacity: 0; } to { opacity: 1; } }
   #ending > div { width: min(90vw, 36rem); max-height: 90vh; overflow: auto; }
   #ending-text { white-space: pre-wrap; overflow-wrap: anywhere;
     font-size: clamp(18px, 4vw, 24px); line-height: 1.6; }
@@ -182,6 +206,9 @@
   #pause-status { margin-top: 10px; line-height: 1.7; white-space: pre-line; }
   #pause-resume { margin-top: 18px; border: 1px solid var(--start-ink); border-radius: 4px;
     padding: 9px 22px; font: inherit; color: white; background: var(--start-ink); cursor: pointer; }
+  #pause-quality { margin-top: 10px; border: 1px solid var(--start-ink); border-radius: 4px;
+    padding: 7px 18px; font: inherit; font-size: 14px; color: var(--start-ink); background: #fff; cursor: pointer; }
+  #pause-quality:hover { background: #eef1ff; }
   body:has(#start:not(.hide)) :is(#coordinates, #top-hud, #crosshair, #inventory, #held-item, #interaction,
     #speech, #center-fade, #bump-text, #search) { visibility: hidden; }
   .start-notebook { position: relative; width: min(100%, 34rem); margin: auto;
@@ -203,6 +230,12 @@
   #start-button:focus-visible { outline: 2px solid var(--start-red); outline-offset: 4px; }
   #start-button:disabled { cursor: progress; }
   .start-controls { margin-top: clamp(18px, 4vmin, 28px); border-top: 1px dashed #63729d; text-align: left; }
+  .start-note { margin-top: 12px; line-height: 1.7; font-size: 13px; text-wrap: pretty; }
+  .start-note strong { color: var(--start-red); }
+  @media (max-width: 500px) {
+    .start-controls .start-controls-grid { grid-template-columns: 1fr; }
+    .start-controls .start-controls-grid ul + ul { border: none; padding-left: 0; }
+  }
   .start-controls h2 { margin: 10px 0 9px; font-size: 14px; letter-spacing: .16em; }
   .start-controls-grid { display: grid; grid-template-columns: minmax(0, .86fr) minmax(0, 1.14fr); gap: 10px; }
   .start-controls ul { display: grid; align-content: start; gap: 5px; list-style: none;
@@ -233,6 +266,13 @@
   @keyframes victory-caret { 50% { opacity: 0; } }
   #victory-restart { visibility: hidden; color: inherit; font-size: 14px; text-underline-offset: 4px; }
   #victory-card.complete #victory-restart { visibility: visible; }
+  #victory-summary { visibility: hidden; max-width: 100%; padding: 12px 18px;
+    border-block: 1px dashed #35478480; line-height: 1.85; font-variant-numeric: tabular-nums; }
+  #victory-card.complete #victory-summary { visibility: visible; }
+  #victory-path { font-size: clamp(14px, 2vw, 18px); font-weight: 700; }
+  #victory-stats { font-size: 13px; color: #4e5c87; }
+  #victory-memory { margin-top: 6px; font: 16px/1.7 KaiTi, serif; }
+  @media (max-height: 420px) { #victory-card { overflow: auto; place-content: safe center; gap: 8px; } }
   body:has(#victory.open) :is(#coordinates, #top-hud, #crosshair, #inventory, #held-item, #interaction,
     #speech, #center-fade, #bump-text, #search, #pickup-toast, #dialogue, #map-overlay) { visibility: hidden; }
   #wake-overlay { display: none; }
@@ -242,12 +282,13 @@
     background: linear-gradient(#140f10 92%, transparent); }
   #wake-overlay::after { inset: auto 0 0; transform-origin: bottom;
     background: linear-gradient(0deg, #140f10 92%, transparent); }
+  body:has(#wake-overlay.classroom.open) :is(#center-fade, #speech) { z-index: 28; }
   #wake-line { z-index: 1; }
   #wake-line, #victory-thought { position: absolute; inset: auto 16px 12%; text-align: center;
     color: #fff; font-size: clamp(16px, 2.4vw, 22px); text-shadow: 0 1px 4px #000, 0 2px 10px #000; }
   body:has(#wake-overlay.open) :is(#coordinates, #crosshair, #inventory, #held-item, #interaction) { visibility: hidden; }
   body:has(#wake-overlay.open) #top-hud { z-index: 27; }
-  body:has(#wake-overlay.open) #top-hud :is(.hud-column:first-child, #suspicion, #heat-wrap, #notice-wrap, #suspicion-notice) { visibility: hidden; }
+  body:has(#wake-overlay.open) #top-hud :is(.hud-column:first-child, #dread-wrap, #notice-wrap, #suspicion-notice) { visibility: hidden; }
   #spectator-hud { display: none; position: fixed; top: 16px; left: 16px;
     max-width: calc(100% - 32px); padding: 10px 14px; border-radius: 5px;
     background: rgba(244,241,230,.94); color: #1d2b6e; font-size: 13px; line-height: 1.7; pointer-events: none; }
@@ -260,11 +301,14 @@
     flex-direction: column; gap: 12px; background: rgba(244,241,230,.96); z-index: 25; padding: 16px; }
   #map-overlay.open { display: flex; }
   body:has(#map-overlay.open) #top-hud { z-index: 26; }
-  body:has(#map-overlay.open) #top-hud :is(.hud-column:first-child, #suspicion, #heat-wrap, #notice-wrap, #suspicion-notice) { visibility: hidden; }
-  #map-box { position: relative; width: min(92vw, 720px, calc((100dvh - 72px) * 238 / 172)); }
+  body:has(#map-overlay.open) #top-hud :is(.hud-column:first-child, #dread-wrap, #notice-wrap, #suspicion-notice) { visibility: hidden; }
+  #map-box { position: relative; width: min(92vw, 720px, calc((100dvh - 144px) * 238 / 172)); }
+  #map-goal { max-width: min(92vw, 720px); padding: 4px 12px; font-size: clamp(13px, 2vw, 16px);
+    text-align: center; font-weight: 600; color: #822333; border-bottom: 1px dashed currentColor; }
+  #map-goal:empty { display: none; }
   #map-box svg { width: 100%; height: auto; display: block; background: #eef0e2;
     border: 2px solid #1d2b6e; border-radius: 6px; }
-  #map-hint { font-size: 13px; color: #1d2b6e; }
+  #map-hint { font-size: 13px; color: #1d2b6e; text-align: center; }
   .zone rect { fill: rgba(255,255,255,.55); stroke: #8790ae; stroke-width: .5; }
   .zone text { font-size: 3.4px; fill: #1d2b6e; text-anchor: middle; font-weight: 600; }
   .exit text { font-size: 2.9px; fill: #a01c28; text-anchor: middle; font-weight: 700; }
@@ -273,3 +317,105 @@
   .intel-marker circle { stroke: #f4f1e6; stroke-width: .65; fill-opacity: .9; }
   .intel-marker text { font-size: 3.2px; fill: #1d2b6e; text-anchor: middle; font-weight: 700;
     paint-order: stroke; stroke: #f4f1e6; stroke-width: .85px; stroke-linejoin: round; }
+
+/* 最后一道题 */
+body:has(#exam.open) > :not(#exam,#c,#pause-menu,#err) { display:none !important }
+#exam { display:none; position:fixed; inset:0; pointer-events:none; color:#182d84; z-index:23;
+  font:600 clamp(13px,1.16vw,20px)/1.5 "KaiTi","Microsoft YaHei",sans-serif; --sheet:#fff9eeef }
+#exam.open { display:block }
+#exam.red { color:#861226 }
+#exam-dialog,#exam-status,#exam-food,#exam-call,#exam header,#exam footer { position:absolute; background:var(--sheet) }
+#exam-dialog { left:50%; bottom:12%; transform:translateX(-50%) rotate(-1deg); width:min(88%,620px);
+  padding:1em 2em; border:2px solid; box-shadow:5px 5px currentColor; font-size:1.35em }
+#exam-speaker { display:inline-block; background:#1f3596; color:#fff9ee; padding:2px 14px; margin:-2em 0 .4em; font-size:.82em }
+#exam.red #exam-speaker { background:#a11425 }
+#exam.playing #exam-dialog,#exam:not(.playing) #exam-hud { display:none }
+#exam header { top:4%; left:50%; transform:translateX(-50%); width:min(56%,700px); padding:.4em 1em .7em; border-block:2px solid }
+#exam strong { font-size:1.55em }
+#exam-title { float:right; line-height:2.4; letter-spacing:.2em }
+.exam-track { border:1px solid; padding:2px; height:14px; margin:.2em 0 }
+#exam i { display:block; background:currentColor; height:100% }
+#exam-bar { background:repeating-linear-gradient(110deg,#ae1124 0 6px,#d33c41 6px 8px) !important }
+#exam-aim { position:absolute; width:21px; height:21px; border:2px solid #32151d; border-radius:50%;
+  box-shadow:0 0 0 1px white,inset 0 0 0 1px white; transform:translate(-50%,-50%) }
+#exam-aim.ready { background:#ed142a66; border-color:#bb0018 }
+#exam-aim::after { content:""; position:absolute; left:50%; top:50%; width:4px; height:4px; background:#291215; transform:translate(-50%,-50%) }
+#exam-aim.hit::after { content:"×"; width:auto; height:auto; background:none; font:bold 36px sans-serif; color:white; text-shadow:0 0 4px #6b0013 }
+#exam-call { bottom:25%; left:50%; transform:translateX(-50%); text-align:center; font-size:1.2em }
+#exam-warn:not(:empty) { display:block; padding:.24em 1em }
+#exam #exam-timer { height:4px }
+#exam-status,#exam-food { bottom:8%; padding:.6em 1em; border:2px solid; box-shadow:3px 3px currentColor }
+#exam-status { left:3%; min-width:20% }
+#exam-food { right:3%; max-width:54% }
+#exam-food:empty { display:none }
+#exam footer { bottom:0; width:100%; padding:.38em; text-align:center; border-top:1px solid; font-size:.91em }
+#start:not(.exam-preview) .exam-controls,#start.exam-preview .start-controls:not(.exam-controls) { display:none }
+#exam-food:not(:empty)::before { content:'熊二的零食'; display:block; font-size:.85em; letter-spacing:.12em }
+#exam-stamp { display:none; position:absolute; right:16%; top:26%; padding:.08em .42em; border:6px double;
+  color:#b71025; background:#fff7e6d9; font:bold clamp(24px,4.5vw,80px) KaiTi,serif; letter-spacing:.14em;
+  transform:rotate(-14deg); box-shadow:0 0 0 2px #fff7e6 }
+#exam.passed #exam-stamp { display:block; animation:exam-stamp .28s ease-out }
+@keyframes exam-stamp { from { opacity:0; transform:scale(2) rotate(-24deg) } }
+
+/* 终考 · 批注、毫毛与救场。按钮不依赖画布的鼠标锁定。 */
+#exam-veil { position:absolute; inset:0; width:100%; height:100%; pointer-events:none }
+#exam-hairs { position:absolute; top:4%; right:2.3%; padding:.42em .72em; border:1px solid #ac792f;
+  border-bottom-width:3px; background:#fff8d9f5; color:#835018; font-weight:700;
+  letter-spacing:.10em; text-shadow:0 1px 0 white; white-space:nowrap }
+#exam-hairs:empty, #exam-banter:empty, #exam-revive[hidden] { display:none }
+#exam-banter { position:absolute; top:19%; left:50%; transform:translateX(-50%) rotate(-.5deg);
+  width:max-content; max-width:69%; padding:.15em .8em; text-align:center; color:#721424; background:#fff9eaea;
+  font:700 clamp(15px,1.6vw,26px)/1.55 KaiTi,serif; border-bottom:1px solid #b4504b; white-space:pre-line }
+#exam-banter:not(:empty) { animation:exam-ink-in .28s ease-out }
+@keyframes exam-ink-in { from {opacity:0} }
+#exam-revive { display:block; margin:.65em auto .15em; padding:.48em 1.4em; border:1px solid #633404;
+  color:#fff7d1; background:#8a2c1a; font:inherit; cursor:pointer; pointer-events:auto; box-shadow:3px 3px #d59b42 }
+#exam-revive:hover, #exam-revive:focus-visible { background:#643513; outline:3px solid #e4ac51; outline-offset:2px }
+#exam header .exam-track { position:relative; display:grid; grid-template-columns:100%; grid-template-rows:100% }
+#exam header .exam-track > i { grid-area:1/1; justify-self:start; width:100% }
+#exam #exam-trail { background:#ebb36a; transition:width .35s ease .12s }
+#exam #exam-bar { z-index:1 }
+#exam-field { position:absolute; width:clamp(95px,min(15vw,22vh),184px); height:auto; top:4%; left:2.3%;
+  border:1px solid #3a5487; background:#fffaf0ee; box-shadow:2px 3px #29458055; transform:rotate(-1deg) }
+#exam #exam-call { max-width:86vw; width:max-content }
+#exam #exam-line { white-space:pre-line }
+#exam #exam-dialog { max-height:50vh }
+#exam #exam-food { max-width:46% }
+#exam #exam-status { max-width:46% }
+#exam #exam-title { letter-spacing:.07em }
+@media (max-width:780px) {
+  #exam #exam-title { font-size:.9em }
+  #exam #exam-dialog { padding:.85em 1em }
+  #exam #exam-hairs { right:1%; letter-spacing:0; padding:.38em .45em; font-size:.86em }
+  #exam #exam-call { font-size:1em; bottom:29% }
+  #exam #exam-field { left:1%; width:17vw; min-width:70px }
+  #exam #exam-status,#exam #exam-food { padding:.3em .58em; bottom:11% }
+}
+@media (max-width:520px) {
+  #exam header { width:62%; padding:.25em .45em; top:2% }
+  #exam header strong { font-size:1.1em }
+  #exam #exam-title { font-size:.82em; line-height:1.8; letter-spacing:0 }
+  #exam #exam-field { top:12%; left:2%; width:20vw }
+  #exam #exam-hairs { top:12%; right:2% }
+  #exam #exam-banter { top:24%; max-width:78% }
+}
+@media (max-height:460px) {
+  #exam header { top:2%; padding:.1em .5em }
+  #exam #exam-status,#exam #exam-food { padding:.15em .42em; font-size:.85em; bottom:10% }
+  #exam #exam-call { bottom:30%; font-size:.95em }
+  #exam #exam-dialog { bottom:6%; font-size:1.1em }
+}
+@media (prefers-reduced-motion:reduce) {
+  #exam #exam-banter,#exam #exam-stamp { animation:none }
+  #exam #exam-trail { transition:none }
+}
+
+#exam.meter-scene:not(.playing) #exam-hud { display:block }
+#exam.meter-scene:not(.playing) #exam-hud > :not(header) { display:none }
+#exam[data-phase="rescue"] #exam-dialog:has(#exam-line:empty),
+#exam[data-phase="finisher"] #exam-dialog:has(#exam-line:empty),
+#exam[data-phase="transition"] #exam-dialog:has(#exam-line:empty),
+#exam[data-phase="rescue"] #exam-hairs,
+#exam[data-phase="pass"] #exam-hairs { display:none }
+#exam[data-phase="rescue"] #exam-veil { z-index:0 }
+#exam[data-phase="rescue"] #exam-dialog { z-index:2; bottom:7% }

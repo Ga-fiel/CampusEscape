@@ -85,6 +85,7 @@ uniform float uTime;
 uniform float uNear;
 uniform float uFar;
 uniform float uHurt;
+uniform float uBlot;
 uniform float uFlash;
 uniform float uSlow;
 uniform float uLineSpacing;
@@ -226,6 +227,15 @@ void main() {
   col = mix(col, uPaper, uFlash);
   float lum = dot(col, vec3(0.3, 0.5, 0.2));
   col = mix(col, vec3(lum) * vec3(0.8, 0.86, 1.0), uSlow * 0.55);
+  if (uBlot > 0.0) {
+    // Pigment bleeds out from the centre, including the blue rules on the paper.
+    float radius = uBlot * (length(vec2(uAspect, 1.0)) * 0.5 + 0.09);
+    float d = length(vc) * (1.0 + 0.09 * (vnoise(vc * 25.0) - 0.5)) + (grain - 0.5) * 0.016;
+    vec3 vermilion = mix(vec3(0.39, 0.012, 0.05), vec3(1.0, 0.966, 0.89), smoothstep(0.16, 0.94, lum));
+    vermilion.r += 0.23 * (1.0 - abs(lum * 2.0 - 1.0));
+    col = mix(col, vermilion, smoothstep(-0.009, 0.009, radius - d));
+    col = mix(col, vec3(0.79, 0.015, 0.05), 1.0 - smoothstep(0.004, 0.032, abs(radius - d)));
+  }
   gl_FragColor = vec4(col, 1.0);
 }`;
 
@@ -242,7 +252,7 @@ export class InkRenderer {
     this.post = new THREE.ShaderMaterial({
       uniforms: {
         tScene: { value: this.rt.texture }, tDepth: { value: depthTexture }, uRes: { value: new THREE.Vector2(2, 2) }, uAspect: { value: 1 },
-        uTime: { value: 0 }, uNear: { value: this.camera.near }, uFar: { value: this.camera.far }, uHurt: { value: 0 }, uFlash: { value: 0 }, uSlow: { value: 0 },
+        uTime: { value: 0 }, uNear: { value: this.camera.near }, uFar: { value: this.camera.far }, uBlot: { value: 0 }, uHurt: { value: 0 }, uFlash: { value: 0 }, uSlow: { value: 0 },
         uLowHp: { value: 0 }, uLineSpacing: { value: 60 }, uHatch: { value: 1 }, uDebug: { value: 0 }, uPaper: { value: new THREE.Vector3(0.965, 0.955, 0.905) }, uInks: { value: INK_COLORS },
         uInvProj: { value: new THREE.Matrix4() }, uInvView: { value: new THREE.Matrix4() },
       },
@@ -263,6 +273,12 @@ export class InkRenderer {
     this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
     const u = this.post.uniforms; u.uRes.value.set(rw, rh); u.uAspect.value = w / h; u.uLineSpacing.value = rh / 13.5;
   }
+  // 画质开关：像素比在 1.5（高清）与 1.0（流畅）之间切换，改完立即重建渲染缓冲。
+  setPixelRatio(ratio) {
+    if (ratio === this.pixelRatio) return;
+    this.pixelRatio = ratio;
+    this.resize();
+  }
   render(time, fx = {}, camera = this.camera, scene = this.scene) {
     if (camera.aspect !== this.camera.aspect) {
       camera.aspect = this.camera.aspect;
@@ -277,6 +293,7 @@ export class InkRenderer {
     r.setRenderTarget(null);
     const u = this.post.uniforms; u.uTime.value = time; u.uNear.value = camera.near; u.uFar.value = camera.far;
     u.uInvProj.value.copy(camera.projectionMatrixInverse); u.uInvView.value.copy(camera.matrixWorld);
+    u.uBlot.value = fx.blot || 0;
     u.uHurt.value = fx.hurt || 0; u.uFlash.value = fx.flash || 0; u.uSlow.value = fx.slow || 0; u.uLowHp.value = fx.lowHp || 0;
     r.render(this.postScene, this.postCam);
   }

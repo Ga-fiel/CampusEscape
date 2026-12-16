@@ -54,6 +54,26 @@ function walkToRearDoor(game) {
   return state;
 }
 
+test('the dorm prologue leaves the classroom timer and teacher paused', () => {
+  const game = createHeadlessGame({ seed: 42 });
+  const initial = game.getState().opening;
+  game.start();
+  game.step(12);
+  assert.equal(game.document.getElementById('objective').textContent, '对准自己床边的梯子，按 F 下床');
+  const prompt = game.document.getElementById('interaction');
+  assert.equal(prompt.textContent, 'F 下床 · 身边床梯');
+  game.step(0.05, { mouseDY: -300 });
+  assert.equal(prompt.textContent, '');
+  game.step(0.05, { mouseDY: 300 });
+  assert.equal(prompt.textContent, 'F 下床 · 身边床梯');
+  game.press('KeyF');
+  game.step(4);
+  assert.match(game.document.getElementById('objective').textContent, /潜行状态/);
+  assert.equal(game.document.getElementById('class-countdown').hidden, true);
+  assert.equal(game.getState().opening.phaseTime, initial.phaseTime);
+  assert.equal(game.getState().ended, null);
+});
+
 test('seated note delivery opens the rear door and its checkpoint survives defeat', () => {
   let restored;
   const game = createHeadlessGame({
@@ -77,11 +97,13 @@ test('seated note delivery opens the rear door and its checkpoint survives defea
   state = choose(game, interact(game), '拿草稿纸');
   assert.equal(state.inventory.slots[1]?.id, 'opening-draft-paper');
 
-  assert.equal(state.inventory.slots.length, 8);
-  // Start at 8 so every key must change the current selection, including 1.
-  for (const digit of [8, 1, 2, 3, 4, 5, 6, 7]) {
-    assert.equal(game.press(`Digit${digit}`).inventory.selected, digit - 1);
-  }
+  assert.equal(state.inventory.slots.length, 12);
+  // 12 格：1–9、0、-、= 对应格位 0–11，每个键都要能切换选中。
+  const keys = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6',
+    'Digit7', 'Digit8', 'Digit9', 'Digit0', 'Minus', 'Equal'];
+  keys.forEach((code, index) => {
+    assert.equal(game.press(code).inventory.selected, index);
+  });
   game.press('Digit2');
   state = interact(game);
   assert.equal(state.inventory.slots[1]?.id, 'opening-note');
@@ -93,7 +115,9 @@ test('seated note delivery opens the rear door and its checkpoint survives defea
   assert.equal(state.opening.noteFlight?.hit, true);
   assert.equal(state.opening.friendPhase, 'seated');
   state = game.step(0.8);
-  assert.notEqual(state.opening.friendPhase, 'seated');
+  assert.equal(state.opening.friendPhase, 'reading');
+  assert.equal(game.step(state.opening.friendTime - 0.05).opening.friendPhase, 'reading');
+  assert.equal(game.step(0.05).opening.friendPhase, 'agreed');
   assert.equal(state.inventory.slots[1], null);
 
   state = walkToRearDoor(game);
@@ -131,13 +155,13 @@ test('seated note delivery opens the rear door and its checkpoint survives defea
   assert.notDeepEqual(advanced.opening.friend.position, state.opening.friend.position);
   assert.deepEqual(game.getCheckpoint(), checkpoint);
 
-  // The opening was completed through input. Trigger a real campus capture at the teacher.
-  const { x, y, z } = state.classroom.teacher;
-  game.teleport(x, y, z - 1.25);
-  game.raid();
-  const defeated = game.step(0.45);
-  assert.equal(defeated.ended, '全校搜捕中被老师找到了。');
-  assert.ok(defeated.raid > 0);
+  // 序章完成后，用后墙老师的本地追击触发一次真实抓捕。
+  game.teleport(-67, 0, 36);
+  game.step(0.1);
+  game.teleport(-69, 0, 22);
+  let defeated = game.getState();
+  for (let frame = 0; frame < 500 && !defeated.ended; frame++) defeated = game.step(FRAME);
+  assert.equal(defeated.ended, '跑？你跑不过我你信不信');
   const buttons = game.document.getElementById('ending-options').children;
   const resume = buttons.find(button => button.textContent === '回到教室后门');
   assert.ok(resume);
@@ -146,7 +170,6 @@ test('seated note delivery opens the rear door and its checkpoint survives defea
   assert.ok(restored);
   const resumed = restored.getState();
   assert.equal(resumed.ended, null);
-  assert.equal(resumed.raid, 0);
   assert.equal(resumed.route.checkpoint, '教室后门');
   assert.deepEqual(resumed.opening, state.opening);
   assert.deepEqual(resumed.inventory, state.inventory);

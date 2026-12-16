@@ -15,8 +15,18 @@ const ITEM_IDS = {
 // 原来拾取道具只有左下角背包格多一个格子、屏幕没有任何提示，
 // 玩家常常不知道"刚才那下到底捡到没有"（用户要求：每拿个道具跳一个提示）。
 // 统一放在 add() 里做，这样拾取物、钳子、废椅子、请假条四条来源都覆盖到。
+export const INVENTORY_KEYS = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6',
+  'Digit7', 'Digit8', 'Digit9', 'Digit0', 'Minus', 'Equal'];
+const SNACK_NAMES = { chips: '薯片', cookies: '饼干', 'spicy-snack': '辣条' };
+const PRICE = 2;
+const STARTING_MONEY = 10;
+
 export function createInventory({ scene, document, level, campus, onPickup = null }) {
-  const slots = Array(8).fill(null);
+  const slots = Array(INVENTORY_KEYS.length).fill(null);
+  const snacks = Object.fromEntries(Object.keys(SNACK_NAMES).map(id => [id, 0]));
+  let money = STARTING_MONEY;
+  let boughtCola = false;
+  const boughtProducts = new Set();
   const particleGeometry = new THREE.OctahedronGeometry(0.025, 0);
   const particleMaterial = makeInkMaterial({ ink: INK.ORANGE, fill: true });
   let selected = 0;
@@ -29,6 +39,12 @@ export function createInventory({ scene, document, level, campus, onPickup = nul
       const item = element.querySelector('.item');
       if (item) item.textContent = slots[index]?.name || '';
     });
+    for (const id of Object.keys(snacks)) {
+      const element = document.getElementById(`snack-${id}`);
+      if (!element) continue;
+      element.hidden = snacks[id] === 0;
+      element.querySelector?.('b')?.replaceChildren(String(snacks[id]));
+    }
   }
 
   function add(id, name) {
@@ -59,15 +75,37 @@ export function createInventory({ scene, document, level, campus, onPickup = nul
       scene.add(particles);
     }
 
-    const interactable = { id, type: 'item', label: `拾取${name}`, mesh, canInteract: () => !pickup.taken, interact() {
-      if (pickup.taken || !add(id, name)) return false;
-      pickup.taken = true;
-      mesh.visible = false;
-      mesh.raycast = () => {};
-      if (particles) particles.visible = false;
-      return true;
-    } };
-    return { pickup, particles, originalRaycast, interactable };
+    const shopItem = Boolean(pickup.itemId);
+    const productKey = `${id}:${pickup.pos.toArray().join(',')}`;
+    function setTaken(taken) {
+      pickup.taken = taken;
+      mesh.visible = !taken;
+      mesh.raycast = taken ? () => {} : originalRaycast;
+      if (particles) particles.visible = !taken;
+    }
+    const interactable = {
+      id, type: 'item', mesh,
+      get label() { return shopItem ? `拾取${name}（${PRICE} ￥ 当前还有${money}￥）` : `拾取${name}`; },
+      canInteract: () => !pickup.taken,
+      interact(_player, fadeText) {
+        if (pickup.taken) return false;
+        if (!shopItem) {
+          if (!add(id, name)) return false;
+        } else {
+          if (id === 'cola' && boughtCola) { fadeText?.('可乐一瓶就够了，买点其他零食好了，或许用得上呢'); return false; }
+          if (id !== 'cola' && !boughtCola) { fadeText?.('还是先买可乐吧'); return false; }
+          if (money < PRICE) { fadeText?.('我身上的钱好像不够了'); return false; }
+          if (id === 'cola' && !add(id, name)) { fadeText?.('物品栏满了'); return false; }
+          money -= PRICE;
+          boughtProducts.add(productKey);
+          if (id === 'cola') boughtCola = true;
+          else { snacks[id]++; onPickup?.(name); renderUI(); }
+        }
+        setTaken(true);
+        return true;
+      },
+    };
+    return { pickup, particles, productKey, shopItem, setTaken, interactable };
   });
 
   function update(dt) {
@@ -99,7 +137,8 @@ export function createInventory({ scene, document, level, campus, onPickup = nul
   }
 
   function getState() {
-    return { selected, slots: slots.map(item => item ? { ...item } : null) };
+    return { selected, slots: slots.map(item => item ? { ...item } : null),
+      shop: { money, boughtCola, snacks: { ...snacks }, products: [...boughtProducts] } };
   }
 
   function replaceSelected(id, name) {
@@ -109,29 +148,40 @@ export function createInventory({ scene, document, level, campus, onPickup = nul
     return true;
   }
 
-  function restore({ selected: index, slots: savedSlots }) {
+  function restore({ selected: index, slots: savedSlots, shop }) {
+    money = shop?.money ?? STARTING_MONEY;
+    boughtCola = shop?.boughtCola ?? savedSlots.some(item => item?.id === 'cola');
+    for (const id of Object.keys(snacks)) snacks[id] = shop?.snacks?.[id] ?? 0;
+    boughtProducts.clear();
+    for (const key of shop?.products ?? []) boughtProducts.add(key);
     for (let i = 0; i < slots.length; i++) {
-      slots[i] = savedSlots[i] ? { ...savedSlots[i] } : null;
+      const item = savedSlots[i];
+      if (item && Object.hasOwn(snacks, item.id)) {
+        snacks[item.id]++;
+        slots[i] = null;
+      } else slots[i] = item ? { ...item } : null;
     }
-    select(index);
+    for (const { shopItem, productKey, setTaken } of items) {
+      if (shopItem) setTaken(boughtProducts.has(productKey));
+    }
+    if (!select(index)) select(0);
   }
 
   function reset() {
-    slots.fill(null);
-    selected = 0;
     time = 0;
-    for (const { pickup, particles, originalRaycast } of items) {
-      pickup.taken = false;
-      pickup.mesh.visible = true;
-      pickup.mesh.raycast = originalRaycast;
-      if (particles) particles.visible = true;
-    }
+    for (const item of items) item.setTaken(false);
+    restore({ selected: 0, slots: [] });
     update(0);
-    renderUI();
   }
 
   reset();
   return {
+    consumeSnack(id) {
+      if (!Object.hasOwn(snacks, id) || snacks[id] <= 0) return false;
+      snacks[id]--;
+      renderUI();
+      return true;
+    },
     interactables: items.map(item => item.interactable), add, remove,
     has: id => slots.some(item => item?.id === id),
     selectedItem: () => slots[selected], replaceSelected, update, select, getState, restore, reset,

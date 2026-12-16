@@ -119,11 +119,11 @@ export function createPeClass({
   function dialogueForStage() {
     switch (stage) {
       case 'intro': return {
-        text: '你好哦，找我干嘛',
+        text: '你来啦。说吧，这次想问什么？',
         options: [option('....', advance('offer'))],
       };
       case 'offer': return {
-        text: '要溜出去啊，你这……行呗，你去帮我小卖部带一瓶可乐，我告诉你怎么办。',
+        text: '你每次都问怎么出去。……说顺嘴了。去小卖部给我捎瓶可乐，回来我告诉你。',
         options: [option('行，我去小卖部。', finish('cola'))],
       };
       case 'cola': return {
@@ -144,7 +144,7 @@ export function createPeClass({
         ],
       };
       case 'wall': return {
-        text: '正门没条子不好走的。后墙倒是可以试试，但是之前有人在那被抓了现在那边有老师巡查而且墙比较高不会很好爬你要想去可以试试，但是也可以试试爬狗洞这个不太好说。',
+        text: '走正门得有请假条。后墙那边有老师巡查，旁边还有个被封上的狗洞。你想问哪条路？',
         options: [
           option('后墙是什么情况', advance('wall-details')),
           option('狗洞是什么情况', advance('hole-answer')),
@@ -152,15 +152,15 @@ export function createPeClass({
         ],
       };
       case 'wall-details': return {
-        text: '我不太清楚现在，你要去那个地方看看，找个东西踮脚，椅子啊什么的都行，然后避开老师就好',
+        text: '去食堂西边，找把椅子垫脚。等老师转身，再翻那段矮墙。',
         options: [option('明白了', finish('return', () => acceptRoute('wall')))],
       };
       case 'hole-answer': return {
-        text: '那个洞没开开，之前被学校补上了，在食堂北面，你看看能不能在运动场南面的器材室找合适的东西给他打开，狗洞那边没有老师，翘起来还是比较安全的',
+        text: '洞在食堂北面，后来补了层铁丝网。运动场南边有个器材室，去找找钳子。',
         options: [option('明白了', finish('return', () => acceptRoute('hole', true)))],
       };
       case 'keep-slip': return {
-        text: '也行，条子你先留着。去食堂西边，用响动引开守铁门的老师。',
+        text: '也行，条子你先留着。西墙铁门封住了，去食堂西边找把椅子垫脚，趁老师转开翻矮墙。',
         options: [option('明白了', finish('return', () => acceptRoute('wall', !rearWall)))],
       };
       default: return routeMenu();
@@ -267,7 +267,6 @@ export function createPeClass({
     serialize,
     restore,
     reset,
-    onRaidStart: () => { openCard = null; },
     interactables: [friendSpot],
     isBusy: () => !!openCard,
   };

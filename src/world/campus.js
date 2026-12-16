@@ -981,24 +981,36 @@ export function buildCampus(scene, world, random = Math.random) {
     box(counterX + 0.12, GY + 1.2, cz - 1.58, 0.1, 0.32, 0.5, { noCollide: true, ink: INK.BLACK, fill: true });
     box(counterX + 0.178, GY + 1.24, cz - 1.58, 0.016, 0.22, 0.41, { noCollide: true, ink: INK.GREEN });
 
-    const ownerX = -46.70, ownerZ = 46.02, ownerY = GY + 0.05;
-    const ownerPart = (x, y, z, w, h, d, ink, fill = true) =>
-      box(ownerX + x, ownerY + y, ownerZ + z, w, h, d, { noCollide: true, ink, fill });
+    const owner = new THREE.Group();
+    owner.name = 'shopkeeper-xiong-er';
+    owner.position.set(-46.70, GY + 0.05, 46.02);
+    scene.add(owner);
+    const fur = makeInkMaterial({ ink: INK.ORANGE, fill: true });
+    const muzzle = makeInkMaterial({ ink: INK.ORANGE, fill: true, shadeBias: -0.34 });
+    const dark = makeInkMaterial({ ink: INK.BLACK, fill: true });
+    const cream = makeInkMaterial({ ink: INK.ORANGE, shadeScale: 0, shadeBias: 1 });
+    const bearPart = (material, x, y, z, w, h, d) => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+      mesh.position.set(x, y, z);
+      owner.add(mesh);
+    };
     for (const side of [-1, 1]) {
-      ownerPart(-0.055, 0, side * 0.13, 0.35, 0.12, 0.22, INK.BLACK);
-      ownerPart(0.012, 0.12, side * 0.13, 0.26, 0.64, 0.22, INK.BLUE);
-      ownerPart(0.003, 1.06, side * 0.35, 0.26, 0.34, 0.15, INK.GREEN);
-      ownerPart(-0.02, 0.91, side * 0.35, 0.22, 0.16, 0.14, INK.ORANGE, false);
-      ownerPart(-0.19, 1.65, side * 0.098, 0.016, 0.042, 0.046, INK.BLACK);
+      bearPart(fur, -0.05, 0.27, side * 0.17, 0.46, 0.54, 0.30);
+      bearPart(fur, 0, 0.93, side * 0.44, 0.39, 0.76, 0.23);
+      bearPart(muzzle, -0.025, 0.61, side * 0.44, 0.39, 0.13, 0.23);
+      bearPart(fur, 0.015, 1.95, side * 0.24, 0.21, 0.16, 0.16);
+      bearPart(muzzle, -0.097, 1.96, side * 0.24, 0.022, 0.10, 0.10);
+      bearPart(cream, -0.234, 1.74, side * 0.13, 0.026, 0.14, 0.108);
+      bearPart(dark, -0.25, 1.735, side * 0.11, 0.014, 0.12, 0.05);
+      bearPart(cream, -0.253, 1.22, side * 0.17, 0.024, 0.077, 0.067);
+      bearPart(cream, -0.253, 1.15, side * 0.11, 0.024, 0.073, 0.069);
     }
-    ownerPart(0, 0.75, 0, 0.32, 0.66, 0.55, INK.GREEN);
-    ownerPart(-0.169, 0.79, 0, 0.035, 0.48, 0.39, INK.ORANGE);
-    ownerPart(-0.193, 0.89, 0, 0.018, 0.12, 0.25, INK.BLACK, false);
-    ownerPart(0, 1.40, 0, 0.15, 0.094, 0.15, INK.ORANGE, false);
-    ownerPart(0, 1.49, 0, 0.36, 0.40, 0.38, INK.ORANGE, false);
-    ownerPart(-0.199, 1.58, 0, 0.023, 0.035, 0.15, INK.BLACK);
-    ownerPart(0, 1.80, 0, 0.38, 0.15, 0.42, INK.RED);
-    ownerPart(-0.22, 1.79, 0, 0.18, 0.045, 0.37, INK.RED);
+    bearPart(fur, 0, 0.93, 0, 0.50, 0.86, 0.69);
+    bearPart(fur, 0, 1.63, 0, 0.45, 0.61, 0.57);
+    bearPart(muzzle, -0.255, 1.53, 0, 0.12, 0.20, 0.31);
+    bearPart(dark, -0.32, 1.625, 0, 0.035, 0.066, 0.12);
+    bearPart(dark, -0.32, 1.485, 0, 0.022, 0.033, 0.20);
+    bearPart(cream, -0.253, 1.09, 0, 0.024, 0.07, 0.17);
     // 门口招牌
     box(cx, GY + 2.8, z2 + 0.22, 5.0, 0.8, 0.08, { noCollide: true, ink: INK.ORANGE, fill: true });
     // 门口三台冰柜

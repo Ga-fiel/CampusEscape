@@ -176,8 +176,6 @@ export function buildDutyArea(scene, world) {
   const helper = buildDutyStudent(root, helperPosition, helperYaw);
   const students = [
     { style: 'giant', name: '绿巨人', line: '吼吼！！', x: 2.10, z: 9.55, yaw: -1.05 },
-    { style: 'monkey', name: '悟空', line: '俺老孙累也', x: 5.10, z: 8.80, yaw: 0.72 },
-    { style: 'masked', name: '恐怖分子', line: '...', x: 6.35, z: 11.85, yaw: -0.55 },
   ].map(({ style, name, line, x, z, yaw }, index) => {
     const floorY = 0.06;
     addLeafPile(root, x - Math.sin(yaw) * 0.75, floorY, z - Math.cos(yaw) * 0.75, index, [straw, binding]);

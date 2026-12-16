@@ -6,9 +6,7 @@ import { createSearchRhythm, advance as advanceSearch, inDanger } from './search
 
 const WALK_SPEED = 2.1;
 const CHASE_SPEED = PLAYER_RUN_SPEED * 0.9;
-const RAID_SPEED = 7.4;
 const CATCH_RANGE = 1.4;
-const RAID_CATCH = 1.6;
 const TRANSFORM_DISTANCE = 8;
 const RISE_SECONDS = 0.65;
 const TRANSFORM_SECONDS = 1.35;
@@ -24,10 +22,9 @@ const RETURN_PLAN_BUDGET = 24000;
 const TEACHER_ID = 'backwall-teacher';
 
 export function createBackwallRoute({ scene, campus, player, inventory, notify, onWin, onCaught, onFade = () => {}, onNoise = () => {}, onStep = () => {}, onHeat = () => {}, onRacket = () => {},
-  isHidden = () => false, random = Math.random }) {
+  isHidden = () => false, isNpcFrozen = () => false, random = Math.random }) {
   const world = player.world;
   const wallX = campus.wall.x1;
-  const rearGate = campus.rearGate;
   const chairs = campus.pickups.filter(pickup => pickup.name === '椅子');
   const hole = campus.hole;
   const holeX = (hole.x1 + hole.x2) / 2;
@@ -52,9 +49,7 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
 
   let carriedChair = null;
   let crossedWall = false;
-  let crossedGate = false;
   let escaped = false;
-  let rearGateEscaped = false;
   let wallHintShown = false;
   const previousPosition = player.body.pos.clone();
   const opened = new Set();
@@ -72,7 +67,6 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
   let modeElapsed = 0;
   let chaseDistance = 0;
   let observationWindow = 0;
-  let raidT = 0;
   let stepClock = 0;
   let jumpCooldown = 0;
   let pose = 'sitting';
@@ -155,16 +149,8 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
     if (!silent) onFade('诶！那边那个同学！干什么的，过来');
   }
 
-  function startRaid(silent, seconds) {
-    raidT = Math.max(raidT, seconds > 0 ? seconds : 20);
-    if (!locked && mode !== 'raiding' && mode !== 'raid-rising') {
-      changeMode(mode === 'sitting' || mode === 'rising' ? 'raid-rising' : 'raiding');
-    }
-    if (!silent) notify('后墙老师：全校搜捕，墙外也别待了。');
-  }
-
   function distractAt(position) {
-    if (escaped || locked || raidT > 0 || !position || nav.distance(position) > 24) return false;
+    if (escaped || locked || !position || nav.distance(position) > 24) return false;
     const surface = world.groundBelow(position.x, position.y + 0.15, position.z, 4);
     if (Math.abs(surface - teacher.position.y) > 1.4) return false;
     soundTarget.set(position.x, surface, position.z);
@@ -233,7 +219,7 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
     const p = player.body.pos;
     const bin = player.hiddenIn;
     const hidden = !!bin || isHidden();
-    const speed = stage === 2 ? CHASE_SPEED * 3 : raidT > 0 ? RAID_SPEED : CHASE_SPEED;
+    const speed = stage === 2 ? CHASE_SPEED * 3 : CHASE_SPEED;
     if (bin && stage === 2 && locked) {
       movementGoal.set(bin.x, bin.y, bin.z);
       if (canTouch(movementGoal, CATCH_RANGE, bin.collider)) {
@@ -242,12 +228,12 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
         catchPlayer();
       } else {
         walk(movementGoal, speed, dt, 0.9, undefined,
-          point => canTouch(movementGoal, RAID_CATCH, bin.collider, point));
+          point => canTouch(movementGoal, CATCH_RANGE, bin.collider, point));
       }
       return;
     }
     if (stage === 2 && !hidden && jumpCooldown <= 0 && nav.distance(p) <= JUMP_RANGE && beginJump()) return;
-    if (!hidden && canTouch(p, raidT > 0 && !locked ? RAID_CATCH : CATCH_RANGE)) {
+    if (!hidden && canTouch(p, CATCH_RANGE)) {
       catchPlayer();
       return;
     }
@@ -278,7 +264,6 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
   }
 
   function updateTeacher(dt) {
-    raidT = Math.max(0, raidT - dt);
     observationWindow = Math.max(0, observationWindow - dt);
     jumpCooldown = Math.max(0, jumpCooldown - dt);
     stepClock -= dt;
@@ -287,24 +272,21 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
     if (locked && stage === 1 && player.hiddenIn) {
       locked = false;
       chaseDistance = 0;
-      changeMode(raidT > 0 ? 'raiding' : 'returning');
+      changeMode('returning');
     }
-    if ((mode === 'raiding' || mode === 'raid-rising') && raidT <= 0) changeMode('returning');
-    if ((mode === 'sitting' || mode === 'returning' || mode === 'raiding') && canDetect()) beginChase();
+    if ((mode === 'sitting' || mode === 'returning') && canDetect()) beginChase();
 
     switch (mode) {
       case 'sitting':
         teacher.rotation.y = homeYaw + (observationWindow > 0 ? Math.PI / 2 : 0);
         break;
       case 'alerting':
-      case 'raid-rising':
       case 'rising':
-        nav.face(locked || raidT > 0 ? player.body.pos : soundTarget);
+        nav.face(locked ? player.body.pos : soundTarget);
         animate('rising', dt, modeElapsed / RISE_SECONDS);
-        if (modeElapsed >= RISE_SECONDS) changeMode(locked ? 'chasing' : raidT > 0 ? 'raiding' : 'investigating');
+        if (modeElapsed >= RISE_SECONDS) changeMode(locked ? 'chasing' : 'investigating');
         break;
       case 'chasing':
-      case 'raiding':
         updatePursuit(dt);
         break;
       case 'transforming':
@@ -415,26 +397,7 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
     },
   };
 
-  const gateInteractable = {
-    id: 'rear-gate', type: 'door', label: '打开后墙铁门', mesh: rearGate.mesh,
-    get collider() { return rearGate.collider; },
-    canInteract() { return !rearGate.opened; },
-    isNearby() {
-      const p = player.body.pos;
-      if (rearGate.opened || player.hiddenIn || p.x <= wallX || p.x - wallX >= 2.5 ||
-          p.z <= rearGate.z1 || p.z >= rearGate.z2 || Math.abs(p.y - home.y) >= 1.5) return false;
-      return world.hasLineOfSight(player.eye, { x: wallX, y: home.y + 1.4, z: p.z },
-        box => box === rearGate.collider);
-    },
-    interact() {
-      if (!this.isNearby()) return false;
-      rearGate.setOpen(true);
-      nav.clearCache();
-      repath = 0;
-      onNoise();
-      return true;
-    },
-  };
+  // 西墙铁门只是场景的一部分，不再提供出口。
 
   function chairBounds(chair, position, height) {
     const { x, y, z } = position;
@@ -552,21 +515,18 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
     }
     if (p.x >= wallX) {
       crossedWall = false;
-      crossedGate = false;
     } else if (previousPosition.x >= wallX) {
       const crossing = (previousPosition.x - wallX) / (previousPosition.x - p.x);
       const y = THREE.MathUtils.lerp(previousPosition.y, p.y, crossing);
       const z = THREE.MathUtils.lerp(previousPosition.z, p.z, crossing);
       crossedWall = z > lowWall.z1 && z < lowWall.z2 && y >= campus.lowWallTop - 0.001;
-      crossedGate = rearGate.opened && z > rearGate.z1 && z < rearGate.z2 && Math.abs(y - home.y) < 1.5;
     }
     previousPosition.copy(p);
-    if (!escaped && !holeEscaped && (crossedWall || crossedGate) && p.x < wallX - 0.6) {
+    if (!escaped && !holeEscaped && crossedWall && p.x < wallX - 0.6) {
       escaped = true;
-      rearGateEscaped = crossedGate;
-      onWin(crossedGate ? '后墙 · 铁门' : '后墙 · 翻墙');
+      onWin('后墙 · 翻墙');
     }
-    if (!escaped && !holeEscaped) updateTeacher(dt);
+    if (!escaped && !holeEscaped && !isNpcFrozen(TEACHER_ID)) updateTeacher(dt);
 
     const carried = !!carriedChair;
     const placed = chairAtWall();
@@ -601,30 +561,19 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
   function teacherState() {
     return {
       warning: locked,
-      teacherMode: mode, teacherStage: stage, teacherPose: pose, chaseDistance, raidT,
+      teacherMode: mode, teacherStage: stage, teacherPose: pose, chaseDistance,
       observationRemaining: mode === 'observing' ? Math.max(0, LOOK_SECONDS - modeElapsed) : 0,
-      distractionTarget: ['rising', 'investigating', 'observing'].includes(mode) && raidT <= 0
-        ? soundTarget.toArray() : null,
+      distractionTarget: ['rising', 'investigating', 'observing'].includes(mode) ? soundTarget.toArray() : null,
       jumpTarget: mode === 'jumping' ? jumpTarget.toArray() : null,
-      rearGateOpen: rearGate.opened, rearGateEscaped,
     };
-  }
-
-  function goHome() {
-    raidT = 0;
-    if (mode === 'raiding' || mode === 'raid-rising') changeMode('returning');
   }
 
   function reset() {
     seatTeacher();
-    raidT = 0;
     observationWindow = 0;
     stepClock = 0;
     crossedWall = false;
-    crossedGate = false;
     escaped = false;
-    rearGateEscaped = false;
-    rearGate.setOpen(false);
     nav.clearCache();
     previousPosition.copy(player.body.pos);
     cancelSearch();
@@ -635,21 +584,16 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
 
   const teacherTarget = { id: TEACHER_ID, type: 'person', label: '后墙老师', mesh: teacher };
   return {
-    interactables: [...spotInteractables, wire, gateInteractable, ...chairPickups, teacherTarget],
+    interactables: [...spotInteractables, wire, ...chairPickups, teacherTarget],
     getCheckpointState: () => ({
       carriedChairId: carriedChair?.id,
       placedChairs: chairs.filter(chair => chair.dropped).map(chair => [chair.id, chair.pos.toArray()]),
       wallHintShown, opened: [...opened], pliersIndex, racketCount: [...racketCount], cut, wireOpened,
-      rearGateOpen: rearGate.opened,
     }),
     restoreCheckpoint(state) {
       if (!state) return;
       ({ pliersIndex, cut, wireOpened } = state);
       wallHintShown = !!state.wallHintShown;
-      if (state.rearGateOpen) {
-        rearGate.setOpen(true);
-        nav.clearCache();
-      }
       const legacyId = 'backwall-chair-pickup';
       const dropped = new Map(state.placedChairs ?? (state.placed ? [[legacyId, state.chairPosition]] : []));
       const carriedId = state.carriedChairId ?? (state.carried ? legacyId : null);
@@ -671,13 +615,11 @@ export function createBackwallRoute({ scene, campus, player, inventory, notify, 
     cancelSearch,
     update,
     reset,
-    goHome,
     alarm: () => beginChase(true),
-    raid: (silent = true, raidSeconds = 0) => startRaid(silent, raidSeconds),
     distractAt,
     dropChair,
     openObservationWindow() {
-      if (mode !== 'sitting' || raidT > 0) return false;
+      if (mode !== 'sitting') return false;
       observationWindow = 5;
       return true;
     },

@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>逃离校园</title>
 <link rel="stylesheet" href="/src/ui/game.css">
+<link rel="stylesheet" href="/src/ui/exam-aim.css">
 <script type="importmap">
 {
   "imports": {
@@ -16,6 +17,22 @@
 </head>
 <body>
 <canvas id="c"></canvas>
+<section id="exam" aria-label="终考">
+  <canvas id="exam-veil" aria-hidden="true" hidden></canvas>
+  <div id="exam-hairs" role="status" aria-label="剩余毫毛"></div>
+  <div id="exam-banter" aria-live="polite"></div>
+  <div id="exam-stamp">准予离校</div>
+  <div id="exam-dialog"><b id="exam-speaker"></b><div id="exam-line"></div><button id="exam-revive" type="button" hidden>复活　[ R / Enter ]</button></div>
+  <div id="exam-hud">
+    <header><strong>张 三</strong><span id="exam-title"></span><div class="exam-track"><i id="exam-trail" aria-hidden="true"></i><i id="exam-bar"></i></div></header>
+    <canvas id="exam-field" width="256" height="216" aria-label="卷面示意：蓝点是你，红色区域有危险"></canvas>
+    <div id="exam-aim"></div>
+    <div id="exam-call"><b id="exam-warn" role="status"></b><i id="exam-timer"></i></div>
+    <div id="exam-status">生命　<b id="exam-hp"></b><div class="exam-track"><i id="exam-life"></i></div><b id="exam-weapon"></b></div>
+    <div id="exam-food"></div>
+    <footer id="exam-guide">WASD 移动　/　空格 跳跃　/　鼠标瞄准　/　按住左键或 F 连发</footer>
+  </div>
+</section>
 <div id="victory">
   <canvas id="victory-tear" aria-hidden="true"></canvas>
   <div id="victory-veil" aria-hidden="true"></div>
@@ -23,6 +40,11 @@
   <section id="victory-card" aria-labelledby="victory-title">
     <h1 id="victory-title">逃离校园</h1>
     <p id="victory-line"></p>
+    <section id="victory-summary" aria-label="本局记录" hidden>
+      <div id="victory-path"></div>
+      <div id="victory-stats"></div>
+      <div id="victory-memory"></div>
+    </section>
     <a id="victory-restart" href="/?restart">重开一局</a>
   </section>
 </div>
@@ -44,10 +66,9 @@
   </div>
   <div class="hud-column">
     <div id="class-countdown" class="hud-panel" aria-label="距离下课">下课倒计时：18:00</div>
-    <div id="suspicion" class="hud-panel">暂时没被发现</div>
-    <div id="heat-wrap" class="hud-panel">
-      <div id="heat-lab"><span>全局可疑度</span><span id="heat-num">0%</span></div>
-      <div id="heat-bar"><div id="heat-fill"></div></div>
+    <div id="dread-wrap" class="hud-panel" hidden>
+      <div id="dread-label"><span>沉沦度</span><span id="dread-value">0%</span></div>
+      <div id="dread-bar"><div id="dread-fill"></div></div>
     </div>
     <div id="notice-wrap" class="hud-panel hide">
       <div id="notice-lab"><span>老师注意</span><span id="notice-num">0</span></div>
@@ -108,7 +129,8 @@
       </g>
     </svg>
   </div>
-  <div id="map-hint">上北下南 · 金色三角形是你 · 按 M 或 Esc 关闭</div>
+  <div id="map-goal" role="status"></div>
+  <div id="map-hint">上北下南 · 金色三角形是你 · 地图不停表 · M 或 Esc 关闭</div>
 </div>
 <section id="pause-menu" role="dialog" aria-modal="true" aria-labelledby="pause-title">
   <div class="start-notebook">
@@ -118,10 +140,11 @@
       <h2>按键说明</h2>
       <div class="start-controls-grid">
         <ul><li><kbd>WASD</kbd> 移动</li><li><kbd>鼠标</kbd> 环顾</li><li><kbd>Shift</kbd> 跑步</li><li><kbd>C</kbd> 切换蹲下 / 站起</li><li><kbd>空格</kbd> 跳跃</li></ul>
-        <ul><li><kbd>F</kbd> 互动 / 搜索</li><li><kbd>Q</kbd> 踢倒垃圾桶</li><li><kbd>G</kbd> 放下物品</li><li><kbd>M</kbd> 查看地图</li><li><kbd>1–8</kbd> 背包 / 对话选项</li><li><kbd>Esc</kbd> 暂停 / 继续</li></ul>
+        <ul><li><kbd>F</kbd> 互动 / 搜索</li><li><kbd>Q</kbd> 踢倒垃圾桶</li><li><kbd>G</kbd> 放下物品</li><li><kbd>M</kbd> 查看地图</li><li><kbd>1–9、0、-、=</kbd> 选择物品</li><li><kbd>Esc</kbd> 暂停 / 继续</li></ul>
       </div>
     </div>
     <button id="pause-resume" type="button">继续游戏</button>
+    <button id="pause-quality" type="button">画质：高清（1.5x）</button>
   </div>
 </section>
 <div id="held-item" aria-live="polite"></div>
@@ -134,7 +157,18 @@
   <div class="inventory-slot"><span class="number">6</span><span class="item"></span></div>
   <div class="inventory-slot"><span class="number">7</span><span class="item"></span></div>
   <div class="inventory-slot"><span class="number">8</span><span class="item"></span></div>
+  <div class="inventory-slot"><span class="number">9</span><span class="item"></span></div>
+  <div class="inventory-slot"><span class="number">0</span><span class="item"></span></div>
+  <div class="inventory-slot"><span class="number">-</span><span class="item"></span></div>
+  <div class="inventory-slot"><span class="number">=</span><span class="item"></span></div>
 </div>
+<aside id="snack-stock" aria-label="零食储备">
+  <div id="snack-chips" hidden>薯片<b>0</b></div>
+  <div id="snack-cookies" hidden>饼干<b>0</b></div>
+  <div id="snack-spicy-snack" hidden>辣条<b>0</b></div>
+</aside>
+<div id="fps" aria-label="实时帧率"></div>
+<div id="dread-blackout" aria-hidden="true"></div>
 <aside id="spectator-hud">
   <h1>开发者模式 · 自由观察</h1>
   <p>点击画面后用鼠标环顾 · Esc 释放鼠标<br>
@@ -145,7 +179,27 @@
   <section class="start-notebook">
     <h1 id="start-title">逃离校园</h1>
     <button id="start-button" type="button">开始游戏</button>
+    <section class="start-controls exam-controls">
+      <h2>终考试演 · 已备好全部道具</h2>
+      <div class="start-controls-grid">
+        <ul>
+          <li><kbd>W A S D</kbd> 移出红圈</li>
+          <li><kbd>Shift</kbd> 配合方向键闪避；不按方向则后撤</li>
+          <li><kbd>空格</kbd> 跳跃，可越过部分地面攻击</li>
+          <li><kbd>鼠标</kbd> 转动镜头，准星固定居中</li>
+          <li><kbd>左键</kbd> 连发 / <kbd>右键</kbd> 举镜</li>
+          <li><kbd>R</kbd> 消耗毫毛复活</li>
+        </ul>
+        <ul>
+          <li><kbd>1</kbd> 薯片抵挡一次伤害</li>
+          <li><kbd>2</kbd> 饼干恢复生命</li>
+          <li><kbd>3</kbd> 辣条短时双倍伤害</li>
+          <li><kbd>Q</kbd> 金箍打断出招</li>
+        </ul>
+      </div>
+    </section>
     <section class="start-controls" aria-labelledby="start-controls-title">
+      <p class="start-note"><strong>下课前离校。</strong> 序章后有 18 分钟，超时要重来。<br>橙色圆环可在本局被抓后回档，时间不回退；关页不保留。</p>
       <h2 id="start-controls-title">操作手记</h2>
       <div class="start-controls-grid">
         <ul>
@@ -161,7 +215,7 @@
           <li><kbd>G</kbd> 放下手持道具</li>
           <li><kbd>Q</kbd> 踢倒垃圾桶</li>
           <li><kbd>M</kbd> 打开地图</li>
-          <li><kbd>1–8</kbd> 选择背包栏位</li>
+          <li><kbd>1–9、0、-、=</kbd> 选择物品</li>
           <li><kbd>1–4</kbd> 选择对话选项</li>
         </ul>
       </div>

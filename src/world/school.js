@@ -323,6 +323,11 @@ export function buildSchool(scene, world, random = Math.random) {
     }
   }
 
+  // 三楼东梯井西半边是楼板落差，东半边接下行踏步。
+  const eastWellMiddle = (SE.x1 + SE.x2) / 2;
+  rail(SE.x1, HZ, eastWellMiddle, HZ, (FLOORS - 1) * FH,
+    { ink: INK.BLACK, bars: 0.24, mid: true, collisionHeight: FH });
+
   const stairDoorGap = [1.1, 2.5, 0, 2.2];
   // 西楼梯外墙上的门扇从楼梯间一侧解锁，向楼梯间贴墙打开。
   const hallwayGate = (() => {

@@ -1,6 +1,8 @@
 import * as THREE from '../../vendor/three/three.module.js';
 import { mergeGeometries } from '../../vendor/three/addons/utils/BufferGeometryUtils.js';
 import { makeInkMaterial, INK } from '../presentation/render.js';
+import { applyCanteenStrangerVisual } from './canteen-stranger-visual.js';
+import { buildZhangSan } from './zhang-san.js';
 
 const teacherRigs = new WeakMap();
 
@@ -182,6 +184,8 @@ export function buildTeacher(scene, { position, ink = INK.RED, rotationY = 0, ba
   scene.add(group);
   return group;
 }
+
+export function getTeacherRig(group) { return teacherRigs.get(group); }
 
 export function setTeacherPointing(group, pointing) {
   const rig = teacherRigs.get(group);
@@ -445,6 +449,52 @@ function buildDutyStudentRig(group, style, pose) {
     box(head, dark, 0, -0.096, monkey ? -0.219 : giant ? -0.200 : -0.178, 0.084, 0.017, 0.014);
   }
   return { hips, torso, head, arms, forearms, thighs, shins, upper, lower };
+}
+
+export function buildCampusEncounterActor(scene, position, rotationY, style, groundOffset = 0) {
+  const pose = dutyStyles.get(style);
+  const group = new THREE.Group();
+  group.position.copy(position);
+  group.rotation.y = rotationY;
+  scene.add(group);
+
+  const model = new THREE.Group();
+  model.position.y = groundOffset;
+  model.scale.setScalar(pose.scale);
+  group.add(model);
+  const rig = buildDutyStudentRig(model, style, pose);
+  const hand = new THREE.Group();
+  hand.position.set(0, -rig.lower, -0.025);
+  rig.forearms[1].add(hand);
+
+  function update(time, action = 'idle', amount = 0) {
+    const seated = action === 'sit';
+    const running = action === 'run';
+    const leaping = action === 'leap';
+    const stride = running ? Math.sin(time * 17) * 0.72 : 0;
+    rig.hips.position.y = seated ? 0.05 : 0.90 + (running ? Math.abs(stride) * 0.07 : 0);
+    rig.torso.rotation.x = seated ? 0.12 : running ? 0.19 : 0;
+    rig.torso.rotation.y = action === 'strike' ? -0.36 + amount * 0.66 : 0;
+    rig.head.rotation.x = seated ? -0.12 : Math.sin(time * 1.8) * 0.035;
+    rig.head.rotation.y = seated ? amount : 0;
+    for (let i = 0; i < 2; i++) {
+      const swing = i === 0 ? stride : -stride;
+      rig.thighs[i].rotation.x = seated ? -1.40 : leaping ? -0.50 + i * 0.78 : swing;
+      rig.shins[i].rotation.x = seated ? 1.39 : leaping ? 0.66 : Math.max(0, swing) * 1.1;
+      rig.arms[i].rotation.set(seated ? -0.54 : -swing, 0, i === 0 ? -0.16 : 0.16);
+      rig.forearms[i].rotation.set(running ? -0.9 : -0.28, 0, 0);
+    }
+    if (action === 'offer' || action === 'beckon') {
+      rig.arms[1].rotation.x = -0.48 - amount * 0.75;
+      rig.forearms[1].rotation.x = action === 'beckon' ? -0.92 + Math.sin(time * 15) * 0.33 : -0.60;
+    } else if (action === 'strike') {
+      rig.arms[1].rotation.set(-2.65 + amount * 1.42, 0, -0.42 + amount * 1.06);
+      rig.forearms[1].rotation.x = -0.8 + amount * 0.69;
+    }
+  }
+
+  update(0);
+  return { group, eye: rig.head, hand, update };
 }
 
 export function buildDutyStudent(scene, position, rotationY, broom, style) {
@@ -952,13 +1002,17 @@ export function buildSportsTeacher(scene, { position, rotationY = 0 } = {}) {
 
 // ---- 食堂阿姨 ----
 // 白围裙 + 白头巾 + 粉色上衣（这套渲染只有 6 个墨色，粉色最接近浅色工作服）。
-export function buildCanteenLady(scene, { position, rotationY = 0 } = {}) {
+export function buildCanteenLady(scene, { position, rotationY = 0, appearance = 'staff' } = {}) {
   const group = buildTeacher(scene, {
     ink: INK.PINK, skin: INK.ORANGE,
     glasses: false, pants: true, bald: false,
     position, rotationY,
   });
   const rig = teacherRigs.get(group);
+  if (appearance === 'stranger') {
+    applyCanteenStrangerVisual(rig);
+    return group;
+  }
   rig.book.visible = false;
   rig.chalk.visible = false;
   const white = makeInkMaterial({ ink: INK.BLACK });
@@ -989,12 +1043,10 @@ export function buildCanteenLady(scene, { position, rotationY = 0 } = {}) {
 // 站姿人形，身高约 1.6m（头顶 y≈1.6）。只给远景队形用 —— 三十个学生，
 // 不需要 buildTeacher 那套带 rig 的关节（那套一个模型几百个 mesh，三十个直接爆）。
 // 所以这里照 school.js 的 seatedStudent 思路：球 + 管拼完，按材质合并成一个 mesh。
-function standingStudent({ spiky = false } = {}) {
+function standingStudent() {
   const g = new THREE.Group();
   // 墨线渲染的高亮无填色面保留纸白，用石墨墨色描边。
-  const cloth = spiky
-    ? makeInkMaterial({ ink: INK.RED, fill: true })
-    : makeInkMaterial({ ink: INK.BLACK, shadeScale: 0, shadeBias: 1 });
+  const cloth = makeInkMaterial({ ink: INK.BLACK, shadeScale: 0, shadeBias: 1 });
   const skin = makeInkMaterial({ ink: INK.ORANGE, shadeBias: 0.12 });
   const dark = makeInkMaterial({ ink: INK.BLACK, fill: true });
   const limb = (a, b, radius, material = cloth) => {
@@ -1025,22 +1077,6 @@ function standingStudent({ spiky = false } = {}) {
   ball(0, 1.42, -0.01, 0.155, 0.17, 0.145, skin);
   // 头发：盖住上半颗头
   ball(0, 1.525, 0.005, 0.158, 0.085, 0.148, dark);
-  if (spiky) {
-    // 刺头：头顶插一圈朝外斜的黑色圆锥。和那顶圆盖头并存 —— 圆盖当发根，
-    // 圆锥是立起来的那几撮，远看就是一颗刺猬头。
-    for (let i = 0; i < 9; i += 1) {
-      const angle = (i / 9) * Math.PI * 2;
-      const spike = new THREE.Mesh(new THREE.ConeGeometry(0.028, 0.15, 5), dark);
-      spike.position.set(Math.cos(angle) * 0.085, 1.585, Math.sin(angle) * 0.078);
-      // 朝外斜：绕 z/x 各偏一点，别全竖直插着（那样像生日蛋糕）。
-      spike.rotation.z = -Math.cos(angle) * 0.55;
-      spike.rotation.x = Math.sin(angle) * 0.55;
-      g.add(spike);
-    }
-    const crown = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.17, 6), dark);
-    crown.position.set(0, 1.615, 0.005);
-    g.add(crown);
-  }
   // 两臂自然下垂，袖子同校服色，手是肤色小球
   for (const side of [-1, 1]) {
     limb([side * 0.19, 1.18, 0], [side * 0.215, 0.90, 0.01], 0.045);
@@ -1085,7 +1121,7 @@ export function buildPeClass(scene, {
     for (let c = 0; c < perRow; c += 1) {
       const index = r * perRow + c;
       const isFriend = index === friendIndex;
-      const model = standingStudent({ spiky: isFriend });
+      const model = isFriend ? buildZhangSan() : standingStudent();
       const home = new THREE.Vector3(
         cx - r * rowGap,
         origin.y,

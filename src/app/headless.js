@@ -10,7 +10,10 @@ function element() {
   let text = '';
   const listeners = new Map();
   const node = {
-    style: {},
+    style: {
+      setProperty(name, value) { this[name] = String(value); },
+      removeProperty(name) { delete this[name]; },
+    },
     children: [],
     get textContent() { return text; },
     set textContent(value) { text = String(value); html = text; },
@@ -45,7 +48,7 @@ function element() {
   return node;
 }
 
-export function createHeadlessGame({ search = '', resumeCheckpoint, onRestoreCheckpoint, seed } = {}) {
+export function createHeadlessGame({ search = '', resumeCheckpoint, onRestoreCheckpoint, seed, sessionStorage } = {}) {
   const elements = new Map();
   const document = {
     getElementById(id) {
@@ -61,6 +64,7 @@ export function createHeadlessGame({ search = '', resumeCheckpoint, onRestoreChe
   // 探针没法用 input 对象模拟（那些是"按下瞬间"的边沿事件，不是持续状态）。
   const keyListeners = new Map();
   const window = {
+    sessionStorage,
     addEventListener(type, fn) {
       if (!keyListeners.has(type)) keyListeners.set(type, []);
       keyListeners.get(type).push(fn);
@@ -90,6 +94,10 @@ export function createHeadlessGame({ search = '', resumeCheckpoint, onRestoreChe
     performance: { now: () => now }, requestAnimationFrame() {},
     setTimeout: (fn, ms) => schedule(fn, ms), clearTimeout: unschedule,
     setInterval: (fn, ms) => schedule(fn, ms, true), renderer });
+  const dispatchKey = (type, code, repeat = false) => {
+    const event = { code, repeat, preventDefault() {} };
+    for (const fn of keyListeners.get(type) || []) fn(event);
+  };
   return {
     start: game.start,
     choose: game.choose,
@@ -97,9 +105,6 @@ export function createHeadlessGame({ search = '', resumeCheckpoint, onRestoreChe
     getState: game.getState,
     getCheckpoint: game.getCheckpoint,
     teleport: game.teleport,
-    // 测试钩子透传：直接触发搜捕 / 加可疑度，省得探针为了把 heat 顶满跑几十秒。
-    raid: game.raid,
-    addHeat: game.addHeat,
     give: game.give,
     // 把假 document 暴露出去，探针可以直接读 HUD 元素（进度条宽度、class 等）。
     // 只给测试用，游戏本身不依赖它。
@@ -127,10 +132,11 @@ export function createHeadlessGame({ search = '', resumeCheckpoint, onRestoreChe
     },
     // 探针专用：模拟按一次键（keydown + keyup）。
     // 和 input 对象不同，这条路径会走真正的 keydown 处理 —— 边沿事件只能这么测。
+    keyDown: (code, repeat = false) => dispatchKey('keydown', code, repeat),
+    keyUp: code => dispatchKey('keyup', code),
     press(code, repeat = false) {
-      const event = { code, repeat, preventDefault() {} };
-      for (const fn of keyListeners.get('keydown') || []) fn(event);
-      for (const fn of keyListeners.get('keyup') || []) fn({ code, preventDefault() {} });
+      dispatchKey('keydown', code, repeat);
+      dispatchKey('keyup', code);
       return game.getState();
     },
   };

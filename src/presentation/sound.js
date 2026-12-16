@@ -28,7 +28,27 @@ export function createSound(window) {
 
   function cue(name) {
     if (!context) return;
-    if (name === 'step') {
+    if (name === 'ink') {
+      tone(175, 0.1, 0.046, 'triangle', 0, 39);
+      tone(820, 0.045, 0.009, 'sawtooth', 0, 95);
+    } else if (name === 'exam-ink-launch') {
+      tone(154, .084, .043, 'triangle', 0, 45);
+      tone(790, .036, .014, 'sawtooth', 0, 225);
+      tone(1270, .022, .008, 'sine', .048, 720);
+    } else if (name === 'exam-dodge') {
+      tone(475, .115, .017, 'triangle', 0, 147);
+      tone(980, .078, .009, 'sine', .023, 380);
+    } else if (name === 'exam-counter') {
+      tone(625, .18, .029, 'sine', 0, 780);
+      tone(941, .16, .014, 'triangle', .035, 1194);
+    } else if (name === 'exam-impact') {
+      tone(85, .48, .080, 'sine', 0, 29);
+      tone(149, .21, .031, 'triangle', .019, 47);
+      tone(765, .12, .011, 'sawtooth', .036, 103);
+    } else if (name === 'blot') {
+      tone(620, 1.2, 0.042, 'triangle', 0, 42);
+      tone(83, 1.4, 0.08, 'sine', 0.18, 30);
+    } else if (name === 'step') {
       alternate = !alternate;
       tone(alternate ? 92 : 78, 0.075, 0.025, 'sine', 0, 45);
     } else if (name === 'patrol') {

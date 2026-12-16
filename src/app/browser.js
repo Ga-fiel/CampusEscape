@@ -22,7 +22,7 @@ window.addEventListener('unhandledrejection', (e) => {
 });
 
 const { createGame, isSpectatorPath, isEndingPath } = await import('./game.js');
-const preview = isSpectatorPath(location.pathname) || isEndingPath(location.pathname);
+const preview = new URLSearchParams(location.search).has('boss') || isSpectatorPath(location.pathname) || isEndingPath(location.pathname);
 const resumeCheckpoint = preview ? null : takeClassroomCheckpoint(window);
 const url = new URL(location.href);
 const skipWake = url.searchParams.has('restart');

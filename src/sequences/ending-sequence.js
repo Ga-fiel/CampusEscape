@@ -1,5 +1,6 @@
 import * as THREE from '../../vendor/three/three.module.js';
 import { INK, makeInkMaterial } from '../presentation/render.js';
+import { createDormScene, ROOM_Y } from './dorm-scene.js';
 
 const CAMPUS_END = 1.2;
 const TEAR_END = 4.15;
@@ -9,67 +10,54 @@ const FINAL_LINE = '兰博，战争结束了';
 const BREATH_START = 0.80;
 const WAKE_SETTLED = BREATH_START + 0.5;
 const BREATH_END = BREATH_START + 1.8;
-const DORM_END = BREATH_END + 3;
+const CLOCK_TICK = 2.25;
+const REACH = 3.40;
+const CLOSE = 4.02;
+const CLOSED = 4.85;
+const DORM_END = 6.25;
 const CARD_START = DORM_START + DORM_END;
 const smooth = THREE.MathUtils.smoothstep;
 
-function buildDorm() {
-  const scene = new THREE.Scene();
-  const cube = new THREE.BoxGeometry(1, 1, 1);
-  const materials = new Map();
-  function box(x, y, z, width, height, depth, ink = INK.BLUE, fill = false) {
-    const key = `${ink}:${fill}`;
-    if (!materials.has(key)) materials.set(key, makeInkMaterial({ ink, fill }));
-    const mesh = new THREE.Mesh(cube, materials.get(key));
+// A simple first-person sleeve and curled fingers follow the lid's *actual* top edge.
+function buildClosingHand({ laptop, lid }) {
+  const hand = new THREE.Group();
+  hand.name = 'dorm-closing-hand';
+  laptop.add(hand);
+  const skin = makeInkMaterial({ ink: INK.ORANGE, shadeScale: 0.58, shadeBias: 0.42 });
+  const blue = makeInkMaterial({ ink: INK.BLUE, fill: true });
+  const paper = makeInkMaterial({ ink: INK.BLUE, shadeBias: 0.72 });
+  const part = (material, x, y, z, w, h, d) => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
     mesh.position.set(x, y, z);
-    mesh.scale.set(width, height, depth);
-    scene.add(mesh);
+    hand.add(mesh);
     return mesh;
+  };
+  part(skin, 0, 0, 0.06, 0.105, 0.049, 0.122);
+  for (let i = 0; i < 4; i++) {
+    part(skin, (i - 1.5) * 0.026, -0.009, -0.015, 0.024, 0.034, i === 3 ? 0.048 : 0.062).rotation.x = -0.31;
   }
+  part(skin, -0.056, -0.021, 0.032, 0.032, 0.043, 0.073).rotation.y = 0.30;
+  part(paper, 0.009, -0.014, 0.137, 0.130, 0.089, 0.063);
+  part(blue, 0.095, -0.098, 0.42, 0.152, 0.138, 0.57).rotation.set(0.30, 0.29, 0);
+  const reach = new THREE.Vector3();
+  const away = new THREE.Vector3(0.45, -0.18, 0.61);
+  return seconds => {
+    const shut = smooth(seconds, CLOSE, CLOSED);
+    lid.rotation.x = THREE.MathUtils.lerp(-0.2, Math.PI / 2, shut);
+    const grip = smooth(seconds, REACH, CLOSE) * (1 - smooth(seconds, CLOSED, CLOSED + 0.64));
+    hand.visible = grip > 0;
+    if (!hand.visible) return;
+    reach.set(0.164, 0.374, -0.048).applyQuaternion(lid.quaternion).add(lid.position);
+    hand.position.lerpVectors(away, reach, grip);
+    hand.rotation.set(0.15 * (1 - shut), 0.24, -0.08);
+  };
+}
 
-  box(0.7, -0.07, 1.15, 5, 0.14, 4.2);
-  box(0.7, 1.5, -0.93, 5, 3, 0.12);
-  box(-1.8, 1.5, 1.15, 0.12, 3, 4.2);
-  box(3.2, 1.5, 1.15, 0.12, 3, 4.2);
-  box(0.7, 3.04, 1.15, 5, 0.12, 4.2);
-
-  for (const x of [0, 2.05]) {
-    for (const dx of [-0.84, 0.84]) {
-      for (const z of [-0.75, 0.50]) box(x + dx, 1.18, z, 0.07, 2.36, 0.07, INK.BLACK);
-    }
-    box(x, 1.98, -0.13, 1.78, 0.12, 1.38, INK.BLACK);
-    box(x, 2.11, -0.13, 1.62, 0.16, 1.20, INK.BLUE);
-    box(x - 0.55, 2.24, -0.18, 0.40, 0.12, 0.77, INK.PINK);
-    box(x + 0.22, 2.21, -0.13, 1.13, 0.08, 1.16, INK.GREEN);
-    box(x, 2.32, 0.52, 1.72, 0.05, 0.06, INK.BLACK);
-    box(x, 0.77, -0.13, 1.64, 0.09, 1.16, INK.ORANGE);
-    box(x + 0.63, 0.42, -0.27, 0.32, 0.65, 0.62, INK.ORANGE);
-    for (const dx of [-0.84, -0.58]) box(x + dx, 1.12, 0.66, 0.045, 2.24, 0.06, INK.BLACK);
-    for (let i = 1; i <= 6; i++) box(x - 0.71, i * 0.32, 0.66, 0.25, 0.045, 0.11, INK.BLACK);
-  }
-
-  box(0.10, 0.833, -0.21, 0.66, 0.035, 0.45, INK.BLACK);
-  box(0.10, 0.851, -0.29, 0.58, 0.008, 0.20, INK.BLACK, true);
-  for (let row = 0; row < 4; row++) {
-    box(0.10, 0.855, -0.365 + row * 0.045, 0.54, 0.004, 0.007, INK.BLUE);
-  }
-  box(0.10, 0.853, -0.075, 0.19, 0.006, 0.12, INK.BLUE);
-  const lid = new THREE.Group();
-  lid.position.set(0.10, 0.85, -0.43);
-  lid.rotation.x = -0.31;
-  lid.add(box(0, 0.21, 0, 0.66, 0.43, 0.026, INK.BLACK, true));
-  lid.add(box(0, 0.22, 0.015, 0.61, 0.365, 0.008, INK.BLUE, true));
-  for (let i = 0; i < 5; i++) {
-    const width = 0.24 - i * 0.028;
-    lid.add(box(-0.22 + width / 2, 0.33 - i * 0.044, 0.020, width, 0.007, 0.003, INK.GREEN, true));
-  }
-  scene.add(lid);
-  box(-0.37, 0.83, 0.23, 0.29, 0.035, 0.32, INK.RED);
-  box(-0.36, 0.859, 0.23, 0.275, 0.025, 0.30, INK.BLUE);
-  box(1.53, 0.97, -0.53, 0.032, 0.31, 0.21, INK.RED);
-  box(1.59, 0.91, -0.50, 0.047, 0.20, 0.25, INK.GREEN);
-
-  return scene;
+function lastThought(route) {
+  if (route === '正门') return '掌心里，还攥着那张请假条。';
+  if (route?.includes('翻墙')) return '手心还蹭着白灰。';
+  if (route?.includes('狗洞')) return '袖口里有根草。';
+  return '这次，睡个好觉。';
 }
 
 // 相邻纸片共用锯齿边界，在撕开前能拼回完整画面。
@@ -84,7 +72,7 @@ function paperPieces() {
   return edges.slice(0, -1).map((edge, i) => edge.concat([...edges[i + 1]].reverse()));
 }
 
-export function createEndingSequence({ document, canvas, renderer, campus }) {
+export function createEndingSequence({ document, canvas, renderer, campus, summary = null }) {
   const overlay = document.getElementById('victory');
   const tear = document.getElementById('victory-tear');
   const veil = document.getElementById('victory-veil');
@@ -96,7 +84,8 @@ export function createEndingSequence({ document, canvas, renderer, campus }) {
   const centerZ = (campus.wall.z1 + campus.wall.z2) / 2;
   const pieces = paperPieces();
   const photo = document.createElement('canvas');
-  let dorm;
+  const memory = lastThought(summary?.route);
+  let dorm, closeLaptop;
   let tearContext;
   let photoContext;
   let photographed = false;
@@ -147,14 +136,17 @@ export function createEndingSequence({ document, canvas, renderer, campus }) {
       (1 - smooth(seconds, WAKE_SETTLED - 0.15, WAKE_SETTLED));
     const shake = Math.sin(shockTime * 29) * Math.exp(-shockTime * 5) * wake * (1 - settle) +
       Math.sin(shockTime * 23) * breathShake * 0.15;
-    camera.fov = 74;
+    camera.fov = 58 - settle * 10;
     camera.updateProjectionMatrix();
-    camera.position.set(-0.18 + settle * 0.13 + shake * 0.12, 0.96 + wake * 0.56 - settle * 0.08, 0.30 + wake * 0.64 + settle * 0.18);
-    camera.rotation.set(-0.64 * (1 - wake) + 0.23 * wake - settle * 0.25 + shake * 0.49,
-      0.19 * (1 - wake) - settle * 0.28 + shake * 0.34, 0.24 * (1 - wake) - shake * 0.7, 'YXZ');
+    camera.position.set(1.48 + wake * 0.48 + shake * 0.09, ROOM_Y + 1.20 + wake * 0.22 - settle * 0.04,
+      1.63 + settle * 0.01);
+    camera.rotation.set(-0.63 * (1 - wake) - 0.25 * settle + shake * 0.38,
+      1.38 + 0.11 * settle + shake * 0.25, 0.13 * (1 - wake) - shake * 0.5, 'YXZ');
+    dorm.desk.clock.setText(seconds < CLOCK_TICK ? '2:30' : '2:31');
+    closeLaptop(seconds);
 
     const breath = seconds >= BREATH_START && seconds < BREATH_END;
-    const text = breath ? '呼....' : seconds >= BREATH_END && seconds < DORM_END ? '原来是梦啊' : '';
+    const text = breath ? '呼……' : seconds >= BREATH_END && seconds < DORM_END ? memory : '';
     if (thought.textContent !== text) thought.textContent = text;
     thought.style.opacity = breath
       ? smooth(seconds, BREATH_START, BREATH_START + 0.14) * (1 - smooth(seconds, BREATH_END - 0.13, BREATH_END))
@@ -191,11 +183,12 @@ export function createEndingSequence({ document, canvas, renderer, campus }) {
         if (!dorm) {
           tear.classList.remove('open');
           tear.width = tear.height = photo.width = photo.height = 1;
-          dorm = buildDorm();
+          dorm = createDormScene(document, { roomOnly: true });
+          closeLaptop = buildClosingHand(dorm.desk);
         }
         if (!card.classList.contains('open') || canvas.width !== lastWidth || canvas.height !== lastHeight) {
           dormView(Math.min(elapsed - DORM_START, DORM_END));
-          renderer.render(time, {}, camera, dorm);
+          renderer.render(time, {}, camera, dorm.scene);
           lastWidth = canvas.width;
           lastHeight = canvas.height;
         }

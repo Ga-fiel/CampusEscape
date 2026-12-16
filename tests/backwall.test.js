@@ -36,7 +36,8 @@ test('the remaining low wall still supports the original vault exit', () => {
   const game = createAt(-71.5, 1.55, 42);
   game.teleport(-71.5, 1.55, 42, Math.PI / 2);
   const state = game.step(0.45, { forward: true, run: true });
-  assert.match(state.ended, /后墙 · 翻墙/);
+  assert.equal(state.ended, null);
+  assert.match(state.exam.route, /后墙 · 翻墙/);
 });
 
 test('the north-wall wire can still be cut and the crawl exit can be used', () => {
@@ -47,7 +48,8 @@ test('the north-wall wire can still be cut and the crawl exit can be used', () =
   assert.equal(cut.wireOpened, true);
   assert.equal(cut.objective, '可以爬出去了');
   const state = game.step(2.2, { holdInteract: false, crouch: true, forward: true });
-  assert.match(state.ended, /后墙 · 狗洞/);
+  assert.equal(state.ended, null);
+  assert.match(state.exam.route, /后墙 · 狗洞/);
 });
 
 function createEquipmentSearch(rolls) {
@@ -172,7 +174,7 @@ test('Zhang San updates the objective for cola and the signed front-gate route',
 });
 
 for (const [choice, objective, rearWallKnown, dogHoleKnown] of [
-  ['后墙是什么情况', /绕过后门老师爬墙出去/, true, false],
+  ['后墙是什么情况', /找椅子垫脚.*翻过矮墙/, true, false],
   ['狗洞是什么情况', /去器材室看看是否可以找一把钳子/, true, true],
   ['算了我还是去办公室试一下拿条子吧', /回去办公室拿请假条/, false, false],
 ]) {
@@ -253,10 +255,8 @@ test('Zhang San signals completed conversations after inventory and route update
     { stage: 'return', routeChoice: 'hole', items: [] },
   ]);
   interact();
-  choose(0);
-  peClass.onRaidStart();
   choose(1);
-  assert.deepEqual(events, []);
+  assert.deepEqual(events.splice(0), [{ stage: 'return', routeChoice: 'hole', items: [] }]);
   items.add('leave-slip-blank');
   interact();
   choose(0);
@@ -274,44 +274,58 @@ test('the first walk downstairs shows the revised thought', () => {
   assert.equal(game.document.getElementById('center-fade').textContent, '这是什么啊，我真是在做梦吧...？');
 });
 
-test('shelf drinks can stack and only the selected item is consumed or thrown', () => {
-  const game = createAt(-59.27, 0, 44);
-  for (const [x, z] of [[-59.27, 42.48], [-53.93, 42.72]]) {
-    assert.equal(aimFrom(game, [x, 0, 44], [x, 1.93, z]).target?.id, 'cola');
-    press(game, 'KeyF');
-  }
-  assert.equal(aimFrom(game, [-57.21, 0, 44], [-57.21, 1.89, 42.48]).target?.id, 'chips');
-  assert.deepEqual(press(game, 'KeyF').inventory.slots.slice(0, 3).map(item => item?.id), ['cola', 'cola', 'chips']);
+test('the shop enforces a cola-first limit, per-item budget and separate snack counters', async () => {
+  const { createInventory } = await import('../src/core/inventory.js');
+  const product = (itemId, name, x) => ({
+    itemId, name, taken: false,
+    pos: new Vector3(x, 1, 44),
+    mesh: { position: new Vector3(x, 1, 44), visible: true, raycast() {} },
+  });
+  const cola = product('cola', '可乐', 0);
+  const secondCola = product('cola', '可乐', 2);
+  const chips = product('chips', '薯片', 1);
+  const fades = [];
+  const inventory = createInventory({
+    scene: new Scene(),
+    document: { getElementById: () => null },
+    level: { pickups: [] },
+    campus: { pickups: [cola, secondCola, chips] },
+  });
+  const byId = (id, index = 0) => inventory.interactables.filter(item => item.id === id)[index];
+  const state = () => inventory.getState().shop;
 
-  game.teleport(-50, 0, 53, Math.PI);
-  game.press('Digit2');
-  assert.deepEqual(press(game, 'KeyF').inventory.slots.slice(0, 3).map(item => item?.id), ['cola', undefined, 'chips']);
-  game.press('Digit3');
-  assert.deepEqual(press(game, 'KeyG').inventory.slots.slice(0, 3).map(item => item?.id), ['cola', undefined, undefined]);
+  // 预算 10 元、每件 2 元。
+  assert.equal(state().money, 10);
+  // 没买可乐前不能买零食。
+  assert.equal(byId('chips').interact(null, text => fades.push(text)), false);
+  assert.equal(fades.pop(), '还是先买可乐吧');
+  // 买可乐：扣钱、进背包、标记限购。
+  assert.equal(byId('cola').interact(null, text => fades.push(text)), true);
+  assert.equal(state().money, 8);
+  assert.equal(state().boughtCola, true);
+  assert.equal(inventory.has('cola'), true);
+  // 可乐只能买一瓶。
+  assert.equal(byId('cola', 1).interact(null, text => fades.push(text)), false);
+  assert.equal(fades.pop(), '可乐一瓶就够了，买点其他零食好了，或许用得上呢');
+  assert.equal(state().money, 8);
+  // 可乐之后可以买零食：独立计数、不进背包格。
+  const slotsBefore = inventory.getState().slots.filter(Boolean).length;
+  assert.equal(byId('chips').interact(null, text => fades.push(text)), true);
+  assert.equal(state().money, 6);
+  assert.equal(state().snacks.chips, 1);
+  assert.equal(inventory.getState().slots.filter(Boolean).length, slotsBefore);
 });
 
-test('a thrown drink draws the teacher away and the rear gate becomes an exit', () => {
-  const game = createAt(-69, 0, 48.5);
-  game.give('cola', '可乐');
-  game.teleport(-69, 0, 48.5, 0, -0.1);
-  assert.equal(game.step(FRAME).route.teacherMode, 'sitting');
-  game.press('KeyG');
-  const flight = game.step(0.8).route;
-  assert.equal(flight.teacherMode, 'rising');
-  assert.ok(Math.abs(flight.distractionTarget[0] + 69) < 0.1);
-  assert.ok(flight.distractionTarget[2] > 40 && flight.distractionTarget[2] < 43);
-  assert.equal(flight.observationRemaining, 0);
-  const observing = game.step(2).route;
-  assert.equal(observing.teacherMode, 'observing');
-  assert.ok(observing.observationRemaining > 2.8);
-  assert.ok(Math.hypot(observing.teacher.x - flight.distractionTarget[0], observing.teacher.z - flight.distractionTarget[2]) < 0.8);
-
+test('the west iron gate stays closed and cannot be opened or used as an exit', () => {
+  const game = createAt(-70.5, 0, 30.61);
   game.teleport(-70.5, 0, 30.61, Math.PI / 2);
-  assert.equal(game.step(FRAME).target?.id, 'rear-gate');
+  game.step(FRAME);
+  assert.notEqual(game.getState().target?.id, 'rear-gate');
   press(game, 'KeyF');
-  assert.equal(game.step(FRAME).route.rearGateOpen, true);
-  const state = game.step(0.8, { forward: true });
-  assert.match(state.ended, /后墙 · 铁门/);
+  assert.equal(game.getCheckpoint(), null);
+  const state = game.step(0.8, { forward: true, run: true });
+  assert.equal(state.ended, null);
+  assert.ok(state.player.position[0] > -72);
 });
 
 test('the rear teacher transforms in place and the landed jump stuns before capture and recovery', () => {
@@ -338,7 +352,7 @@ test('the rear teacher transforms in place and the landed jump stuns before capt
   game.document.getElementById('ending-options').children[0].click();
   assert.equal(snapshot.backwallRecoveryHintPending, true);
   const restored = createAt(27.75, 2, -3.42, { resumeCheckpoint: snapshot });
-  assert.equal(restored.document.getElementById('center-fade').textContent, '找个办法吸引他的注意力吧先');
+  assert.equal(restored.document.getElementById('center-fade').textContent, '先在食堂找把椅子，趁老师转开再去翻矮墙。');
 });
 
 test('a tipped bin can be stood upright and used again', () => {

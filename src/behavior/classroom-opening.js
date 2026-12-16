@@ -5,7 +5,8 @@ import { INK, makeInkMaterial } from '../presentation/render.js';
 const DRAFT = 'opening-draft-paper';
 const NOTE = 'opening-note';
 const MATH = 'math-paper';
-const NOTE_TEXT = '写了：帮个忙，就说你要去厕所\n然后从后门出去，帮我把门打开';
+const NOTE_TEXT = '兄弟我要逃课了，你得想个办法帮我把门打开';
+const NOTE_READ_SECONDS = 2;
 const WRITING_DURATION = 5;
 const TURN_WARNING_SECONDS = 0.5;
 const TURN_WARNING = '老师要回头了，快躲起来';
@@ -13,7 +14,7 @@ const FRONT_DOOR_FAILURE = '走前门太嚣张了，我还是走后门吧';
 const SCAN_DURATION = 2.5;
 const HALLWAY_THROW_DISTANCE = 7;
 const CONFIRM_TIME = 0.55;
-const FRIEND_SPEED = 2.15;
+const FRIEND_SPEED = 2.15 * 1.5;
 const MAX_THROW_DISTANCE = 10;
 const CHALK_FAILURE = '擅自下座位被老师逮到了';
 const REAR_DOOR_FAILURE = '开门的声音太大了，被老师注意到了。想个办法把门开开';
@@ -190,7 +191,9 @@ export function createClassroomOpening({
     if (trajectory.hallway) {
       if (contact) onHallwayNote(contact.point);
     } else if (!contact && trajectory.hit && friendAvailable()) {
-      recruitFriend();
+      friendPhase = 'reading';
+      friendTime = NOTE_READ_SECONDS;
+      onFade?.('先坐着等老八看完纸条。');
     } else if (friendAvailable()) {
       onFade?.('哎 没丢中 ，直接蹲下过去找他吧');
     }
@@ -316,6 +319,13 @@ export function createClassroomOpening({
 
   /** Advances the friend in small steps along the classroom aisle and through the opening. */
   function updateFriend(dt) {
+    if (friendPhase === 'reading') {
+      friendTime -= dt;
+      if (friendTime > 1e-8) return;
+      friendPhase = 'seated';
+      recruitFriend();
+      return;
+    }
     if (friendPhase === 'agreed') {
       friendTime -= dt;
       if (friendTime > 0) return;
@@ -460,9 +470,10 @@ export function createClassroomOpening({
       remaining -= step;
       rearDoor.update(step);
       frontDoor.update(step);
+      const friendWasReading = friendPhase === 'reading';
       updateFlights(step);
       if (chalkFlight || outcome === 'failed') continue;
-      updateFriend(step);
+      if (friendPhase !== 'reading' || friendWasReading) updateFriend(step);
       if (teacherControlled && (!active() || !rearCrossed)) updateTeacher(step);
     }
     before.copy(position);

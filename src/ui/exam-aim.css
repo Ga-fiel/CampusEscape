@@ -1,0 +1,34 @@
+/* The viewport turns; the reticle stays at its centre. */
+#exam #exam-aim {
+  left:50%; top:50%; width:18px; height:18px;
+  border:1px solid #fff1c7; box-shadow:0 0 0 1px #201722,0 0 5px #17111a;
+  transition:width .13s ease,height .13s ease,border-color .13s ease;
+}
+#exam #exam-aim::after { border-radius:50%; width:3px; height:3px; background:#fff1c7; box-shadow:0 0 0 1px #261217 }
+#exam #exam-aim.ready { border-color:#ffcf78; background:transparent }
+#exam #exam-aim.hit::after { width:auto; height:auto; box-shadow:none; background:none; color:#fff1c7 }
+#exam.aiming #exam-aim { width:10px; height:10px }
+#exam.aiming #exam-aim::before {
+  content:""; position:absolute; width:33px; height:33px; left:50%; top:50%; transform:translate(-50%,-50%);
+  border:1px dashed #ffdf9bba; border-radius:50%; filter:drop-shadow(0 0 2px #270712);
+}
+#exam #exam-hud::before {
+  content:""; position:absolute; inset:0; pointer-events:none; opacity:0; transition:opacity .14s ease;
+  background:radial-gradient(ellipse at center,transparent 46%,#130e1273 100%);
+}
+#exam.aiming #exam-hud::before { opacity:1 }
+@media (prefers-reduced-motion: reduce) {
+  #exam #exam-aim,#exam #exam-hud::before { transition:none }
+}
+
+/* The Shift status sits on the existing life card, away from aim and warnings. */
+#exam-status::after {
+  content:"SHIFT · 回气"; display:block; margin-top:.32em; padding-top:.22em;
+  border-top:1px dashed #6d465b6b; color:#6e5b65; font-size:.75em; letter-spacing:.14em;
+}
+#exam.dodge-ready #exam-status::after { content:"SHIFT · 可闪避"; color:#273d74; }
+#exam.perfect-dodge #exam-status::after {
+  content:"破绽 · 下一击强化"; color:#8a460f; border-color:#a15c22;
+  text-shadow:0 0 7px #f4c46a8c; font-weight:800;
+}
+
