@@ -1,8 +1,9 @@
 // Ink renderer: scene is drawn into a data buffer (shade, inkId, normal.xy) + depth, then a
 // full-screen "pen on lined paper" pass draws outlines, hatching, paper grain and ruled lines.
 import * as THREE from '../../vendor/three/three.module.js';
+import { createAutoQuality, qualityRatio } from './render-quality.js';
 
-export const INK = { BLUE: 0, RED: 1, BLACK: 2, ORANGE: 3, GREEN: 4, PINK: 5 };
+export const INK = { BLUE: 0, RED: 1, BLACK: 2, ORANGE: 3, GREEN: 4, PINK: 5, OBSIDIAN: 6, VIOLET: 7, MAGENTA: 8, OLIVE: 9, SAND: 10, SLATE: 11 };
 export const INK_COLORS = [
   new THREE.Vector3(0.10, 0.19, 0.76), // blue ballpoint
   new THREE.Vector3(0.86, 0.12, 0.20), // red pen
@@ -10,6 +11,12 @@ export const INK_COLORS = [
   new THREE.Vector3(0.92, 0.55, 0.08), // orange highlighter
   new THREE.Vector3(0.12, 0.60, 0.30), // green
   new THREE.Vector3(0.90, 0.40, 0.66), // pink eraser
+  new THREE.Vector3(0.041, 0.015, 0.078), // obsidian ink
+  new THREE.Vector3(0.255, 0.104, 0.396), // violet plate
+  new THREE.Vector3(0.99, 0.045, 0.60), // nightmare vein
+  new THREE.Vector3(0.26, 0.28, 0.19), // olive field cloth
+  new THREE.Vector3(0.62, 0.54, 0.40), // sand twill
+  new THREE.Vector3(0.075, 0.085, 0.080), // smoked visor and claw gloves
 ];
 export const LIGHT_WORLD = new THREE.Vector3(0.35, 0.80, 0.50).normalize();
 export const shared = { uLightDir: { value: new THREE.Vector3(0, 1, 0) }, uTime: { value: 0 } };
@@ -84,6 +91,7 @@ uniform float uAspect;
 uniform float uTime;
 uniform float uNear;
 uniform float uFar;
+uniform vec2 uInverseDepthEnds;
 uniform float uHurt;
 uniform float uBlot;
 uniform float uFlash;
@@ -93,7 +101,7 @@ uniform float uHatch;
 uniform float uDebug;
 uniform float uLowHp;
 uniform vec3 uPaper;
-uniform vec3 uInks[6];
+uniform vec3 uInks[12];
 uniform mat4 uInvProj;
 uniform mat4 uInvView;
 
@@ -107,7 +115,9 @@ float linDepth(float z) { float zn = z * 2.0 - 1.0; return 2.0 * uNear * uFar / 
 vec3 inkColor(float id) {
   int i = int(id + 0.5);
   if (i <= 0) return uInks[0]; if (i == 1) return uInks[1]; if (i == 2) return uInks[2];
-  if (i == 3) return uInks[3]; if (i == 4) return uInks[4]; return uInks[5];
+  if (i == 3) return uInks[3]; if (i == 4) return uInks[4]; if (i == 5) return uInks[5];
+  if (i == 6) return uInks[6]; if (i == 7) return uInks[7]; if (i == 8) return uInks[8];
+  if (i == 9) return uInks[9]; if (i == 10) return uInks[10]; return uInks[11];
 }
 float stripes(vec2 p, vec2 dir, float spacing, float width) {
   float t = dot(p, vec2(-dir.y, dir.x));
@@ -135,9 +145,9 @@ void main() {
   // grazing angle, like the floor - 1/d is affine across the screen, so its second
   // difference is zero there and only real silhouettes register. Comparing it against
   // 1/d itself makes the test scale invariant, so distant outlines stay as crisp as near ones.
-  float iw = 1.0 / d;
-  float lap = abs(1.0 / linDepth(zl) + 1.0 / linDepth(zr) - 2.0 * iw)
-            + abs(1.0 / linDepth(zu) + 1.0 / linDepth(zd) - 2.0 * iw);
+  float iw = mix(uInverseDepthEnds.x, uInverseDepthEnds.y, z);
+  float invRange = abs(uInverseDepthEnds.y - uInverseDepthEnds.x);
+  float lap = (abs(zl + zr - 2.0 * z) + abs(zu + zd - 2.0 * z)) * invRange;
   float edge = smoothstep(0.07, 0.30, lap / (iw + 1e-7));
   float nEdge = length(sl.ba - sr.ba) + length(su.ba - sd.ba);
   edge = max(edge, smoothstep(0.42, 0.85, nEdge));
@@ -244,7 +254,10 @@ export class InkRenderer {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false });
     this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
     this.renderer.autoClear = false;
-    this.pixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
+    this.qualityMode = 'auto';
+    this.autoQuality = createAutoQuality();
+    this.frameSerial = 0;
+    this.pixelRatio = 0;
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(80, 1, 0.08, 420);
     const depthTexture = new THREE.DepthTexture(2, 2); depthTexture.format = THREE.DepthFormat; depthTexture.type = THREE.FloatType;
@@ -252,7 +265,7 @@ export class InkRenderer {
     this.post = new THREE.ShaderMaterial({
       uniforms: {
         tScene: { value: this.rt.texture }, tDepth: { value: depthTexture }, uRes: { value: new THREE.Vector2(2, 2) }, uAspect: { value: 1 },
-        uTime: { value: 0 }, uNear: { value: this.camera.near }, uFar: { value: this.camera.far }, uBlot: { value: 0 }, uHurt: { value: 0 }, uFlash: { value: 0 }, uSlow: { value: 0 },
+        uTime: { value: 0 }, uNear: { value: this.camera.near }, uFar: { value: this.camera.far }, uInverseDepthEnds: { value: new THREE.Vector2() }, uBlot: { value: 0 }, uHurt: { value: 0 }, uFlash: { value: 0 }, uSlow: { value: 0 },
         uLowHp: { value: 0 }, uLineSpacing: { value: 60 }, uHatch: { value: 1 }, uDebug: { value: 0 }, uPaper: { value: new THREE.Vector3(0.965, 0.955, 0.905) }, uInks: { value: INK_COLORS },
         uInvProj: { value: new THREE.Matrix4() }, uInvView: { value: new THREE.Matrix4() },
       },
@@ -267,17 +280,23 @@ export class InkRenderer {
   }
   resize() {
     const w = Math.max(2, window.innerWidth), h = Math.max(2, window.innerHeight);
-    this.renderer.setPixelRatio(this.pixelRatio); this.renderer.setSize(w, h, false);
-    const rw = Math.floor(w * this.pixelRatio), rh = Math.floor(h * this.pixelRatio);
+    const ratio = qualityRatio(this.qualityMode, w, h, this.autoQuality.tier);
+    const rw = Math.max(2, Math.floor(w * ratio)), rh = Math.max(2, Math.floor(h * ratio));
+    if (ratio === this.pixelRatio && this.rt.width === rw && this.rt.height === rh && this.camera.aspect === w / h) return;
+    this.pixelRatio = ratio;
+    this.renderer.setDrawingBufferSize(w, h, ratio);
     this.rt.setSize(rw, rh);
     this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
     const u = this.post.uniforms; u.uRes.value.set(rw, rh); u.uAspect.value = w / h; u.uLineSpacing.value = rh / 13.5;
   }
-  // 画质开关：像素比在 1.5（高清）与 1.0（流畅）之间切换，改完立即重建渲染缓冲。
-  setPixelRatio(ratio) {
-    if (ratio === this.pixelRatio) return;
-    this.pixelRatio = ratio;
+  setQuality(mode) {
+    if (mode === this.qualityMode) return;
+    this.qualityMode = mode;
+    this.autoQuality.reset();
     this.resize();
+  }
+  sampleFrame(seconds) {
+    if (this.qualityMode === 'auto' && this.autoQuality.sample(seconds)) this.resize();
   }
   render(time, fx = {}, camera = this.camera, scene = this.scene) {
     if (camera.aspect !== this.camera.aspect) {
@@ -285,13 +304,16 @@ export class InkRenderer {
       camera.updateProjectionMatrix();
     }
     shared.uTime.value = time;
-    camera.updateMatrixWorld(); camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
+    camera.updateMatrixWorld();
     shared.uLightDir.value.copy(LIGHT_WORLD).transformDirection(camera.matrixWorldInverse);
     const r = this.renderer;
     r.setRenderTarget(this.rt); r.setClearColor(this._clear, 0); r.clear(true, true, false);
     r.render(scene, camera);
+    this.frameSerial++;
+    if (this.showPerformance) this.sceneDrawCalls = r.info.render.calls;
     r.setRenderTarget(null);
     const u = this.post.uniforms; u.uTime.value = time; u.uNear.value = camera.near; u.uFar.value = camera.far;
+    u.uInverseDepthEnds.value.set(1 / camera.near, 1 / camera.far);
     u.uInvProj.value.copy(camera.projectionMatrixInverse); u.uInvView.value.copy(camera.matrixWorld);
     u.uBlot.value = fx.blot || 0;
     u.uHurt.value = fx.hurt || 0; u.uFlash.value = fx.flash || 0; u.uSlow.value = fx.slow || 0; u.uLowHp.value = fx.lowHp || 0;

@@ -1,3 +1,4 @@
+import { isEngagedElite } from '../ui/exam-notebook.js';
 // The rifts, warnings and elite plate present combat state; they never resolve damage.
 import * as THREE from '../../vendor/three/three.module.js';
 import { INK, makeInkMaterial } from './render.js';
@@ -301,7 +302,7 @@ export function createExamEliteHud(renderer,camera,quiet) {
       return;
     }
     camera.updateMatrixWorld();
-    let selected=elites.find(e=>e.id===s.aimTarget?.id);
+    let selected=elites.find(e=>e.id===s.aimTarget?.id && isEngagedElite(e,s,true));
     let near=Infinity, nearest, latest=-Infinity, recent;
     for(const e of elites){
       const ratio=clamp01(e.hp/Math.max(1,e.maxHp??e.hp));
@@ -322,10 +323,13 @@ export function createExamEliteHud(renderer,camera,quiet) {
         recent=e;
       }
       const dx=s.x-e.x,dz=s.z-e.z;
-      const distance=dx*dx+dz*dz+(facing(e)?0:625);
+      const visible=facing(e);
+      if(!isEngagedElite(e,s,visible,time-memo.damageAt<1.3))continue;
+      const distance=dx*dx+dz*dz+(visible?0:625);
       if(distance<near){near=distance;nearest=e;}
     }
-    selected??=recent??nearest??elites[0];
+    selected??=recent??nearest;
+    if(!selected){panel.hidden=true;return;}
     const value=clamp01(selected.hp/Math.max(1,selected.maxHp??selected.hp));
     const memo=tracking.get(selected.id);
     panel.hidden=false;

@@ -8,7 +8,7 @@ os.chdir(os.path.dirname(os.path.abspath(__file__)))
 
 class H(http.server.SimpleHTTPRequestHandler):
     def translate_path(self, path):
-        if urlsplit(path).path in ('/admin', '/admin/', '/end', '/end/'):
+        if urlsplit(path).path in ('/admin', '/admin/', '/boss', '/boss/', '/end', '/end/'):
             path = '/index.html'
         return super().translate_path(path)
 
@@ -21,5 +21,6 @@ url = f'http://127.0.0.1:{server.server_port}/'
 print(f'游戏地址：{url}', flush=True)
 print(f'开发者模式：{url}admin', flush=True)
 print(f'通关动画预览：{url}end', flush=True)
+print(f'Boss 试玩地址：{url}boss', flush=True)
 webbrowser.open(url)
 server.serve_forever()

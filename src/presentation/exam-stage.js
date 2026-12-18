@@ -5,6 +5,7 @@ import { createExamWorld } from './exam-world.js';
 import { createExamShotFX } from './exam-shot-fx.js';
 import { createExamNightmare } from '../actors/zhang-san.js';
 import { EXAM_ARENA } from '../sequences/exam-arena.js';
+import { examCinematicBoss } from '../sequences/exam-cinematic-timeline.js';
 import { examCameraPose, examCombatFov } from '../sequences/exam-look.js';
 import * as THREE from '../../vendor/three/three.module.js';
 import { INK, makeInkMaterial } from './render.js';
@@ -48,7 +49,8 @@ export function createExamStage(renderer, student, rifle) {
     parent.add(g);
     return g;
   };
-  const {group:boss, pose:poseBoss} = createExamNightmare({ scene, quiet });
+  const nightmare = createExamNightmare({ scene, quiet });
+  const {group:boss, pose:poseBoss} = nightmare;
   // The rendered markers use exactly the same world bounds as the hazards.
   const scorch = ring(scene,red,0,.047,0,1,.03);
   const shrink = ring(scene,gold,0,.052,0,1,.018);
@@ -223,6 +225,11 @@ export function createExamStage(renderer, student, rifle) {
   renderer.scene?.traverse(remember);
   return {
     draw(s,time) {
+      // When the last hair runs out in chapter one, the blackout hides a visual-only nightmare reveal.
+      // The underlying health, route and completion state still belong to the actual fight.
+      if (s.phase === 'rescue' && s.rescueReason === 'exhausted' && s.chapter === 1) {
+        s = { ...s, chapter: 2, bossScale: 5.1 };
+      }
       const {x,z,y,phase}=s;
       const bx=s.bossX??s.bx??0, bz=s.bossZ??0;
       const t=quiet?0:time;
@@ -264,16 +271,19 @@ export function createExamStage(renderer, student, rifle) {
       boss.rotation.set(0,Math.PI+Math.atan2(x-bx,z-bz),quiet ? 0 : (s.hit??0)*.044);
       boss.scale.setScalar(scale);
       boss.visible=phase!=='pass';
-      poseBoss(s,t);
+      const cinematicBoss = examCinematicBoss(s);
+      const cinematicState = cinematicBoss ? { ...s, cinematicBoss } : s;
+      poseBoss(cinematicState, t);
       drawCrowd(s,t);
       paintHazard(phase==='fight'?s.hazard:null,t,s);
-      rescue.pose(s,camera,boss);
+      rescue.pose(cinematicState,camera,boss,nightmare);
       world.draw(s,time);
       shotFX.draw(s,time);
       eliteHud.draw(s,time);
       // Preserve coloured danger and safe lanes instead of tinting the full sheet red.
-      const blot=phase==='intro' ? s.blot : phase==='finisher' ? .66 : 0;
+      const blot=phase==='intro' ? s.blot : 0;
       renderer.render(time,{blot,hurt:phase==='fight'?s.hurt:0,lowHp:s.hp<=25 && phase==='fight' ? 1 : 0},camera,scene);
+      rescue.drawPost?.(camera);
     },
     dispose() {
       rescue.dispose();

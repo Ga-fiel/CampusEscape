@@ -93,7 +93,8 @@ export function stampExamShot(s, target, rifle = false) {
     hit: !!target && !target.protected, blocked: !!target?.protected, ground: !target && floor < 46 };
   const quiet = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   const k = (rifle ? 0.023 : 0.034) * (1 - (s.ads || 0) * 0.52) * (quiet ? 0.27 : 1);
-  s.recoilPitch = Math.min(0.082, (s.recoilPitch || 0) + k);
+  const lift = rifle ? 0.4 : 1;
+  s.recoilPitch = Math.min(0.082 * lift, (s.recoilPitch || 0) + k * lift);
   s.recoilYaw = clamp((s.recoilYaw || 0) + k * (id % 2 ? 0.23 : -0.2), -0.017, 0.017);
 }
 

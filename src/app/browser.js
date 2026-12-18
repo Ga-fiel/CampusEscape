@@ -21,8 +21,8 @@ window.addEventListener('unhandledrejection', (e) => {
   el.textContent = 'PROMISE: ' + (e.reason && (e.reason.stack || e.reason.message) || e.reason);
 });
 
-const { createGame, isSpectatorPath, isEndingPath } = await import('./game.js');
-const preview = new URLSearchParams(location.search).has('boss') || isSpectatorPath(location.pathname) || isEndingPath(location.pathname);
+const { createGame, isSpectatorPath, isEndingPath, isBossPath } = await import('./game.js');
+const preview = new URLSearchParams(location.search).has('boss') || isBossPath(location.pathname) || isSpectatorPath(location.pathname) || isEndingPath(location.pathname);
 const resumeCheckpoint = preview ? null : takeClassroomCheckpoint(window);
 const url = new URL(location.href);
 const skipWake = url.searchParams.has('restart');

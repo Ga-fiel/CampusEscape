@@ -3,30 +3,12 @@ import { getTeacherRig, setTeacherWalking } from '../actors/npc.js';
 import { buildWukong, WUKONG_IMPACT_TIME } from '../actors/wukong.js';
 import { createNpcNavigation } from '../actors/npc-navigation.js';
 import { INK, makeInkMaterial } from '../presentation/render.js';
+import { makeGiftToy } from '../presentation/campus-toy.js';
 
 const CANTEEN = { x1: -66, x2: -38, z1: 2, z2: 34 };
 const TERRORIST_HOME = new THREE.Vector3(-44.32, 0, 6.95);
 const MONKEY_HOME = new THREE.Vector3(50.38, 3.57, 13.54);
 const RUN_SPEED = 4.2;
-
-function buildRifle(parent) {
-  const rifle = new THREE.Group();
-  const dark = makeInkMaterial({ ink: INK.BLACK, fill: true });
-  const metal = makeInkMaterial({ ink: INK.BLUE, fill: true });
-  const part = (geometry, material, x, y, z) => {
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.position.set(x, y, z);
-    rifle.add(mesh);
-    return mesh;
-  };
-  part(new THREE.BoxGeometry(0.64, 0.13, 0.10), metal, 0, 0, 0);
-  part(new THREE.BoxGeometry(0.32, 0.15, 0.09), dark, -0.43, -0.015, 0);
-  part(new THREE.CylinderGeometry(0.027, 0.027, 0.48, 8), dark, 0.54, 0.02, 0).rotation.z = Math.PI / 2;
-  part(new THREE.BoxGeometry(0.11, 0.30, 0.08), dark, 0.08, -0.19, 0).rotation.z = -0.20;
-  part(new THREE.BoxGeometry(0.09, 0.20, 0.08), dark, -0.18, -0.13, 0);
-  parent.add(rifle);
-  return rifle;
-}
 
 export function createCampusEncounters({
   scene, world, player, camera, inventory, canteenLady, doors = [], targets,
@@ -37,9 +19,10 @@ export function createCampusEncounters({
   canteenLady.position.copy(TERRORIST_HOME);
   canteenLady.rotation.y = Math.PI;
   const terroristRig = getTeacherRig(canteenLady);
-  const rifle = buildRifle(terroristRig.forearms[1]);
+  const rifle = makeGiftToy();
+  terroristRig.forearms[1].add(rifle);
   rifle.position.set(0, -0.32, -0.02);
-  rifle.rotation.y = Math.PI / 2;
+  rifle.scale.setScalar(1.45);
   const terroristNav = createNpcNavigation({ world, actor: canteenLady, doors, students: [], floorY: 0 });
 
   const monkey = buildWukong(scene, MONKEY_HOME, -Math.PI / 2);
@@ -54,6 +37,8 @@ export function createCampusEncounters({
   let departureTime = null;
   let sequenceTime = 0;
   let frozenId = null;
+  const canAimHoop = target => inventory.selectedItem()?.id === 'golden-hoop' &&
+    (target?.type === 'person' || target?.type === 'friend' || target?.type === 'opening-classmate');
   let elapsed = 0;
   let path = [];
   let repath = 0;
@@ -109,9 +94,13 @@ export function createCampusEncounters({
   }
 
   function finishCanteenGift() {
-    if (canteenStage !== 'offer') return;
-    closeDialogue();
-    inventory.add('rifle', '突击步枪');
+    if (canteenStage !== 'offer' && canteenStage !== 'await-space') return;
+    if (canteenStage === 'offer') closeDialogue();
+    if (!inventory.equip('rifle') && !inventory.add('rifle', '玩具枪', { equip: true })) {
+      if (canteenStage !== 'await-space') fadeText('背包满了。腾一格，礼物先替你拿着。');
+      canteenStage = 'await-space';
+      return;
+    }
     rifle.visible = false;
     canteenStage = 'returning';
     sequenceTime = 0;
@@ -158,7 +147,7 @@ export function createCampusEncounters({
           speaker: '食堂怪客', text: '同学，你落了样东西。',
           options: [{ text: '可我没来过这儿啊。', onSelect() {
             showDialogue({
-              speaker: '食堂怪客', text: '画了我那么多遍，这就忘了？拿好，我炒菜去了。',
+              speaker: '食堂怪客', text: '画了我那么多遍，这就忘了？这把玩具枪送你。我炒菜去了。',
               options: [{ text: '……', onSelect: finishCanteenGift }],
             });
             later(finishCanteenGift, 3500);
@@ -169,6 +158,10 @@ export function createCampusEncounters({
     }
     if (canteenStage === 'offer') {
       terroristNav.face(p);
+      return;
+    }
+    if (canteenStage === 'await-space') {
+      if (terroristNav.distance(p) < 2 && inventory.hasSpace()) finishCanteenGift();
       return;
     }
     if (canteenStage === 'returning') {
@@ -252,12 +245,13 @@ export function createCampusEncounters({
       updateCanteen(dt);
       updateMonkey(dt);
     },
+    canAimHoop,
     hoopHint(target) {
-      if (inventory.selectedItem()?.id !== 'golden-hoop' || !['person', 'friend', 'opening-classmate'].includes(target?.type)) return '';
+      if (!canAimHoop(target)) return '';
       return frozenId === target.id ? '按 F 回收金箍' : frozenId ? '一次只能禁锢一个目标' : '按 F 禁锢';
     },
     useHoop(target) {
-      if (inventory.selectedItem()?.id !== 'golden-hoop' || !['person', 'friend', 'opening-classmate'].includes(target?.type)) return false;
+      if (!canAimHoop(target)) return false;
       if (frozenId === target.id) {
         frozenId = null;
         hoop.visible = false;
@@ -274,7 +268,8 @@ export function createCampusEncounters({
     serialize: () => ({ canteenStage, monkeyStage, frozenId, rifleGiven: !rifle.visible }),
     restore(saved) {
       canteenStage = saved?.canteenStage ?? 'idle';
-      if (canteenStage !== 'done') canteenStage = 'idle';
+      if (saved?.rifleGiven) canteenStage = 'done';
+      else if (canteenStage !== 'done') canteenStage = 'idle';
       monkeyStage = saved?.monkeyStage === 'done' ? 'done' : 'idle';
       monkeyTime = 0;
       departureTime = null;

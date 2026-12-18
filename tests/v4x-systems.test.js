@@ -85,6 +85,37 @@ test('Wukong breaks dread, grants both story items, and the reusable hoop freeze
   assert.equal(game.document.getElementById('fps').textContent.endsWith('FPS'), true);
 });
 
+test('the selected hoop binds and retrieves NPCs at up to 25 m without going through walls or extending normal interactions', () => {
+  const game = createHeadlessGame({ search: '?test&x=-43.2&y=0&z=39.3', seed: 42 });
+  game.give('golden-hoop', '金箍');
+  game.give('cola', '可乐');
+  const slots = game.getState().inventory.slots;
+  const aimAtTeacher = (x) => {
+    game.teleport(x, 0, 39.3, Math.PI / 2, -0.022);
+    return game.step(FRAME);
+  };
+  const interact = () => {
+    game.press('KeyF');
+    return game.step(FRAME);
+  };
+
+  game.select(slots.findIndex(item => item?.id === 'cola'));
+  assert.equal(aimAtTeacher(-43.2).target, null, 'ordinary F cannot aim at the teacher from 24.5 m');
+  assert.equal(interact().encounters.frozenId, null);
+  game.select(slots.findIndex(item => item?.id === 'golden-hoop'));
+  assert.equal(aimAtTeacher(-43.2).target?.id, 'backwall-teacher');
+  assert.equal(interact().encounters.frozenId, 'backwall-teacher');
+
+  const wall = game.world.addBox({ x: -58.2, y: 0, z: 38.8 }, { x: -58, y: 3, z: 39.8 });
+  assert.equal(game.step(FRAME).target, null, 'an obstacle blocks the extended aim ray');
+  assert.equal(interact().encounters.frozenId, 'backwall-teacher', 'the hoop stays bound behind a wall');
+  game.world.removeBox(wall);
+  assert.equal(interact().encounters.frozenId, null, 'the hoop is recoverable from the same long range');
+
+  assert.equal(aimAtTeacher(-41).target, null, 'the teacher is out of reach beyond 25 m');
+  assert.equal(interact().encounters.frozenId, null);
+});
+
 test('twelve-slot restore keeps old saves and serializes shop counters', () => {
   const game = createHeadlessGame({ search: '?test&x=-55.63&y=0.6&z=52.89', seed: 42 });
   game.step(1);

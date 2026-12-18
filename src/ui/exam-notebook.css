@@ -1,0 +1,50 @@
+/* 终考仍是同一本练习簿：保留原物品格、蓝墨、朱批与心声。 */
+#exam { --exam-ink:#1d2b6e; --exam-margin:#a01c28; --exam-paper:#f4f1e6; }
+#exam #exam-hud header { top:max(10px,2vh); width:min(48vw,590px); padding:6px 12px; border:1px solid var(--exam-ink); border-radius:5px; background:#faf7ebf0; color:var(--exam-ink); }
+#exam #exam-hud header strong {font-size:1.05rem; letter-spacing:.14em}
+#exam #exam-title {font-size:12px;line-height:1.4}
+#exam #exam-hud header .exam-track {height:8px;padding:1px;margin:3px 0 0}
+#exam #exam-hairs {top:max(10px,2vh);right:2%;font-size:clamp(11px,1.15vw,15px);font-weight:600;line-height:1.5;letter-spacing:.03em;padding:4px 7px;border-radius:4px}
+#exam #exam-field {top:max(10px,2vh);left:2%;width:clamp(65px,11vw,128px)}
+#exam #exam-call {top:40%;bottom:auto;left:50%;transform:translate(-50%,-50%);width:min(76vw,760px);max-width:none;background:none;pointer-events:none;text-align:center}
+#exam #exam-warn {display:block;color:var(--exam-ink);font:700 clamp(16px,2vw,28px)/1.45 "Microsoft YaHei",sans-serif;letter-spacing:.045em;text-shadow:0 0 6px #f4f1e6,0 0 12px #f4f1e6,0 1px 2px white;padding:0;transition:opacity .12s}
+#exam #exam-warn[data-tone="danger"] {color:#911526}
+#exam #exam-warn[data-tone="banter"] {color:#51233c;font-family:KaiTi,serif}
+#exam #exam-warn[data-tone="thought"],#exam #exam-warn[data-tone="banter"] {animation:exam-ink-in .28s ease-out}
+#exam #exam-call #exam-timer {display:none}
+#exam #exam-dialog {bottom:max(34px,8vh);transform:translateX(-50%);border:2px solid var(--exam-ink);border-radius:5px;width:min(680px,88vw);padding:13px 20px;background:rgba(255,255,255,.96);box-shadow:0 6px 0 #1d2b6e1a;color:var(--exam-ink);font:16px/1.6 "Microsoft YaHei",sans-serif}
+#exam #exam-speaker,#exam.red #exam-speaker {display:inline-block;background:#f4e7c9;color:#57232e;border:1px solid #9a6858;border-radius:3px;padding:.05em .56em;margin:0 0 .34em;font:700 clamp(13px,1.3vw,17px)/1.5 "Microsoft YaHei",sans-serif;letter-spacing:.055em}
+#exam #exam-speaker[hidden],#exam #exam-speaker:empty {display:none}
+#exam-arrival-thought {position:absolute;z-index:3;left:50%;top:61%;transform:translate(-50%,-50%);margin:0;width:min(88vw,600px);text-align:center;pointer-events:none;color:#162954;font:700 clamp(17px,2.2vw,29px)/1.45 KaiTi,"Microsoft YaHei",sans-serif;text-shadow:0 0 5px #fff9e8,0 1px 2px #fff9e8,0 0 14px #fff9e8}
+#exam-arrival-thought[hidden] {display:none}
+#exam[data-phase="finisher"] #exam-dialog {z-index:2}
+#exam.dharma-monologue #exam-dialog {bottom:max(40px,9vh);width:min(700px,95vw);padding:.5em .8em .65em;text-align:center;border:0;box-shadow:none;background:radial-gradient(ellipse at center,#180e17d9 0%,#190f19a3 42%,#180e1700 75%);color:#fff7dc;font:700 clamp(20px,3vw,34px)/1.32 KaiTi,"Microsoft YaHei",sans-serif;letter-spacing:.09em;text-shadow:0 2px 3px #160b12,0 0 8px #3e2923}
+#exam.dharma-monologue #exam-speaker {background:none;border:0;padding:0;margin:0 0 .22em;color:#ffe2a7;font-size:clamp(12px,1.5vw,16px);letter-spacing:.21em}
+#exam #exam-status {left:2%;bottom:max(14px,2.5vh);min-width:0;width:min(17vw,145px);max-width:none;padding:5px 7px;background:var(--exam-paper);border:1px solid var(--exam-ink);border-radius:5px;color:var(--exam-ink);box-shadow:none;font-size:12px}
+#exam #exam-status .exam-track {height:7px;padding:1px}
+#exam #exam-pack {position:absolute;left:50%;bottom:max(14px,2.5vh);transform:translateX(-50%);display:flex;align-items:stretch;gap:5px;border:2px solid var(--exam-ink);border-radius:7px;background:#f4f1e6ed;color:var(--exam-ink);padding:5px;max-width:68vw}
+#exam #exam-pack .inventory-slot {min-width:0;flex:none;width:clamp(41px,5vw,60px);height:46px}
+#exam #exam-pack .inventory-slot.selected {width:max-content;min-width:74px}
+#exam #exam-pack .inventory-slot.selected .item {display:block;height:auto;white-space:nowrap;font-weight:700;font-size:12px;padding:2px 6px}
+#exam #exam-ammo {display:block;white-space:nowrap;font-size:11px;line-height:1.25;padding:1px 4px;text-align:center;color:#633821}
+#exam #exam-ammo:empty {display:none}
+#exam #exam-pack .inventory-slot.selected:has(#exam-ammo:empty) {display:grid;place-items:center}
+#exam #exam-food {background:none;position:static;box-shadow:none;border:0;max-width:none;display:contents;padding:0}
+#exam #exam-food::before {display:none}
+#exam #exam-pack [hidden] {display:none}
+#exam #exam-gear {font-size:10px;line-height:1.3;position:absolute;bottom:calc(100% + 4px);left:50%;transform:translateX(-50%);background:#f4f1e6ee;border-radius:3px;padding:2px 5px;white-space:nowrap}
+#exam #exam-gear:empty {display:none}
+/* Controls are already in the entrance/help page; don't lay a permanent footer across the fight. */
+#exam #exam-guide {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);padding:0;border:0}
+#exam #exam-elite-overlay {background:#faf7ebf2;color:var(--exam-ink);border:1px solid #965f31;border-radius:5px;box-shadow:2px 3px #1d2b6e20}
+#exam #exam-elite-overlay .elite-readout,#exam #exam-elite-overlay .elite-count {color:var(--exam-ink)}
+#exam #exam-elite-overlay .elite-rank,#exam #exam-elite-overlay .elite-action {color:#95322b}
+@media (max-width:680px) {
+  #exam #exam-status {bottom:78px;width:100px;font-size:10px}
+  #exam #exam-pack {max-width:94vw;bottom:12px;padding:3px;gap:3px}
+  #exam #exam-field {top:68px;width:65px} #exam #exam-hairs {right:1%;font-size:10px}
+  #exam #exam-warn {font-size:clamp(15px,3.5vw,21px)}
+  #exam #exam-elite-overlay {top:66px;width:min(44vw,188px)}
+}
+@media (max-height:460px) {#exam #exam-pack .inventory-slot {height:37px} #exam #exam-hairs {font-size:10px} #exam #exam-status::after{font-size:9px} }
+@media (prefers-reduced-motion:reduce) {#exam #exam-warn{transition:none;animation:none}}

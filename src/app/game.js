@@ -1,5 +1,7 @@
 import * as THREE from '../../vendor/three/three.module.js';
 import { InkRenderer, INK, makeInkMaterial } from '../presentation/render.js';
+import { createCampusToyView } from '../presentation/campus-toy.js';
+import { QUALITY_MODES } from '../presentation/render-quality.js';
 import { World } from '../core/physics.js';
 import { buildSchool } from '../world/school.js';
 import { buildCampus } from '../world/campus.js';
@@ -22,12 +24,14 @@ import { createCampusEncounters } from '../behavior/campus-encounters.js';
 import { createSound } from '../presentation/sound.js';
 import { createMap } from '../ui/map.js';
 import { createFinalExam } from '../sequences/final-exam.js';
+import { createOutsideTransition } from '../sequences/outside-transition.js';
 import { createEndingSequence } from '../sequences/ending-sequence.js';
 import { createWakeSequence } from '../sequences/wake-sequence.js';
 import { createDormSequence } from '../sequences/dorm-sequence.js';
 import { appendOptionHint, createGameHud, flashText } from '../ui/game-hud.js';
 
 export const isSpectatorPath = path => path === '/admin' || path === '/admin/';
+export const isBossPath = path => path === '/boss' || path === '/boss/';
 export const isEndingPath = path => path === '/end' || path === '/end/';
 
 export function createGame({ document, window, location, performance, requestAnimationFrame, renderer, setTimeout: setTimeoutFn, clearTimeout: clearTimeoutFn,
@@ -50,9 +54,12 @@ export function createGame({ document, window, location, performance, requestAni
   const startButton = document.getElementById('start-button');
   const R = renderer || new InkRenderer(canvas);
   const sound = createSound(window);
+  const campusToy = createCampusToyView(R.scene, R.camera);
+  let toyAimHeld = false;
   R.camera.fov = 74;
   R.camera.updateProjectionMatrix();
   const spectator = isSpectatorPath(location.pathname) ? R.camera.clone() : null;
+  let strangerPreviewScene = null;
 
   const world = new World();
   const level = buildSchool(R.scene, world, worldRandom);
@@ -89,6 +96,7 @@ export function createGame({ document, window, location, performance, requestAni
         '请假条（未签名）': '一张还没有教师签字的请假条。现在这样交给门卫也不会算数。',
         '请假条': '教师签字已经补全，可以作为正门的离校凭证。',
         '可乐': '一瓶可口可乐',
+        '玩具枪': '友人送你的一份礼物。',
         '钳子': '一把老虎钳，看着挺唬人。',
         '椅子': '可以拿来垫脚，按 G 放下。',
       };
@@ -144,8 +152,11 @@ export function createGame({ document, window, location, performance, requestAni
   let ended = null;
   let endingSequence = null;
   let exam = null;
+  let outsideTransition = null;
   let revivePromptOpen = false;
-  const examPreview = qs.has('boss') && !spectator && !isEndingPath(location.pathname);
+  const directExam = isBossPath(location.pathname);
+  const examPreview = (directExam || qs.has('boss')) && !spectator && !isEndingPath(location.pathname);
+  const examPreviewMode = directExam ? qs.get('phase') : qs.get('boss');
   let dialogue = null;
   const dialogueEl = document.getElementById('dialogue');
   const dialogueWho = document.getElementById('dialogue-who');
@@ -260,6 +271,8 @@ export function createGame({ document, window, location, performance, requestAni
   let examMouseFire = false, examKeyFire = false;
 
   function clearInput() {
+    toyAimHeld = false;
+    campusToy.hide();
     examMouseFire = examKeyFire = input.aim = false;
     for (const key of Object.values(keys)) input[key] = false;
     input.fire = input.jump = input.interact = input.holdInteract = false;
@@ -290,10 +303,10 @@ export function createGame({ document, window, location, performance, requestAni
 
   function pauseGame() {
     if (pausedAt !== null || !started || spectator || ended || pendingRecovery) return;
-    if (!exam && updateCountdown()) return;
+    if (!exam && !outsideTransition && updateCountdown()) return;
     pausedAt = performance.now();
     clearInput();
-    document.getElementById('pause-status').textContent = exam ? '终考 · 张三' : dormSequence?.active || wakeSequence.active
+    document.getElementById('pause-status').textContent = exam ? '终考 · 张三' : outsideTransition ? '门外有人' : dormSequence?.active || wakeSequence.active
       ? '序章暂停'
       : [countdownEl.textContent,
           `最近存档：${checkpoint ? checkpointName() : '未激活'}`].join('\n');
@@ -313,10 +326,23 @@ export function createGame({ document, window, location, performance, requestAni
 
   pauseResume.addEventListener('click', resumeGame);
   const pauseQuality = document.getElementById('pause-quality');
+  const qualityNames = { auto: '自动', fast: '流畅', high: '高清' };
+  const qualityKey = 'campus-render-quality-v1';
+  let storedQuality;
+  try { storedQuality = window.localStorage?.getItem(qualityKey); } catch {}
+  const forcedQuality = qs.get('quality');
+  let qualityMode = QUALITY_MODES.includes(forcedQuality) ? forcedQuality
+    : QUALITY_MODES.includes(storedQuality) ? storedQuality : 'auto';
+  function syncQuality() {
+    R.setQuality?.(qualityMode);
+    pauseQuality.textContent = '画质：' + qualityNames[qualityMode];
+  }
+  syncQuality();
+  R.showPerformance = qs.has('perf');
   pauseQuality.addEventListener('click', () => {
-    const performance = R.pixelRatio > 1.0;
-    R.setPixelRatio(performance ? 1.0 : 1.5);
-    pauseQuality.textContent = performance ? '画质：流畅（1.0x）' : '画质：高清（1.5x）';
+    qualityMode = QUALITY_MODES[(QUALITY_MODES.indexOf(qualityMode) + 1) % QUALITY_MODES.length];
+    try { window.localStorage?.setItem(qualityKey, qualityMode); } catch {}
+    syncQuality();
   });
   document.addEventListener('pointerlockchange', () => {
     const locked = document.pointerLockElement === canvas;
@@ -594,13 +620,27 @@ export function createGame({ document, window, location, performance, requestAni
   let gateApproached = false;
 
   function win(route) {
-    if (exam || ended || updateCountdown()) return;
+    if (exam || outsideTransition || ended || updateCountdown()) return;
     clearInput();
     pendingRecovery = null;
     map.close();
+    if (!examPreview && route === '后墙 · 翻墙') {
+      outsideTransition = createOutsideTransition({ document, window, sound, onDone: () => {
+        outsideTransition = null;
+        clearInput();
+        beginExam(route);
+      }});
+      return;
+    }
+    beginExam(route);
+  }
+
+  function beginExam(route) {
     exam = createFinalExam({
       document, renderer: R, sound, inventory, route, student: peClass.students[peClass.friendIndex],
-      previewChapter: examPreview && qs.get('boss') === '2' ? 2 : 1,
+      previewChapter: examPreview && examPreviewMode === '2' ? 2 : 1,
+      previewFinisher: examPreview && examPreviewMode === 'finish',
+      directFight: directExam,
       onRevivePrompt,
       onPass() {
         exam = null;
@@ -715,6 +755,11 @@ export function createGame({ document, window, location, performance, requestAni
       return;
     }
     if (pausedAt !== null) return;
+    if (outsideTransition) {
+      if (!e.repeat && e.code === 'Enter') outsideTransition.skip();
+      e.preventDefault();
+      return;
+    }
     if (exam) {
       if (revivePromptOpen) {
         if (e.code === 'Enter' || e.code === 'KeyR') {
@@ -747,6 +792,8 @@ export function createGame({ document, window, location, performance, requestAni
     }
     if (e.code === 'KeyM' && !e.repeat) {
       updateIntelMarkers();
+      toyAimHeld = false;
+      campusToy.hide();
       map.toggle();
       e.preventDefault();
       return;
@@ -806,7 +853,7 @@ export function createGame({ document, window, location, performance, requestAni
     // Embedded browsers can forbid pointer lock. Keep relative-looking working
     // over the canvas there too; the pointer is bounded by the viewport.
     const overActiveExam = exam && e.target === canvas;
-    if (!revivePromptOpen && pausedAt === null && (locked || overActiveExam)) {
+    if (!outsideTransition && !revivePromptOpen && pausedAt === null && (locked || overActiveExam)) {
       input.mouseDX += e.movementX || 0;
       input.mouseDY += e.movementY || 0;
     }
@@ -982,7 +1029,8 @@ export function createGame({ document, window, location, performance, requestAni
   }
 
   const raycaster = new THREE.Raycaster();
-  raycaster.far = 2.5;
+  const interactionRange = 2.5;
+  const hoopRange = interactionRange * 10;
   const direction = new THREE.Vector3();
   const toClassmate = new THREE.Vector3();
   const highlight = new THREE.BoxHelper(undefined, 0xffd45a);
@@ -998,7 +1046,9 @@ export function createGame({ document, window, location, performance, requestAni
       raycaster.set(R.camera.position, direction);
       const objects = interactables.filter(item => (inOpening() || item.type !== 'opening-classmate') && item.mesh.visible && item.canInteract?.() !== false);
       const heldTargets = inOpening() ? objects.filter(item => opening.acceptsHeldTarget(item)) : [];
-      raycaster.far = heldTargets.length ? 10 : 2.5;
+      // The selected hoop extends NPC targeting, not doors, pickups or other F interactions.
+      const hoopSelected = inventory.selectedItem()?.id === 'golden-hoop';
+      raycaster.far = hoopSelected ? hoopRange : heldTargets.length ? 10 : interactionRange;
       for (const item of objects) item.mesh.updateWorldMatrix(true, true);
       const hits = raycaster.intersectObjects(objects.map(item => item.mesh), true);
       for (const hit of hits) {
@@ -1009,7 +1059,8 @@ export function createGame({ document, window, location, performance, requestAni
           }
           return false;
         });
-        if (!item || (hit.distance > 2.5 && !heldTargets.includes(item))) continue;
+        if (!item || (hit.distance > interactionRange &&
+            !heldTargets.includes(item) && !(hoopSelected && encounters.canAimHoop(item)))) continue;
         const blocked = world.raycast(raycaster.ray.origin, direction, Math.max(0, hit.distance - 0.05));
         if (!blocked || blocked.box === item.collider) target = item;
         break;
@@ -1031,10 +1082,11 @@ export function createGame({ document, window, location, performance, requestAni
       if (!target) target = office.getLockedDoorTarget();
     }
     highlight.visible = !!target && target.type !== 'climb';
-    if (highlight.visible) { highlight.setFromObject(target.mesh); highlight.update(); }
+    if (highlight.visible) highlight.setFromObject(target.mesh);
     const heldHint = legacyDebug ? '' : opening.heldHint(target);
-    interaction.textContent = encounters.hoopHint(target) || heldHint || (target ? (target.type === 'person' ? target.label : `F  ${target.label}`) : '');
-    if (player.hiddenIn) interaction.textContent += '\n按下w a s d来带着垃圾桶移动';
+    let interactionText = encounters.hoopHint(target) || heldHint || (target ? (target.type === 'person' ? target.label : `F  ${target.label}`) : '');
+    if (player.hiddenIn) interactionText += '\n按下w a s d来带着垃圾桶移动';
+    if (interaction.textContent !== interactionText) interaction.textContent = interactionText;
     const held = inventory.selectedItem();
     noteReminder.hidden = !inOpening() || held?.id !== 'opening-note' || !!ended;
     const itemHint = held && {
@@ -1042,11 +1094,11 @@ export function createGame({ document, window, location, performance, requestAni
       'opening-draft-paper': '按 F 写入东西',
       'opening-note': inOpening() ? '瞄准后门边的朋友，按 F 投递' : '瞄准空处，按 F 投掷以转移注意',
       'golden-hoop': '对准目标，按 F 束缚',
-      rifle: '现在好像不能用...',
+      rifle: '友人送你的一份礼物。按住右键瞄准',
       'monkey-hair': '大圣赠予的三根毫毛',
     }[held.id];
     const hintEl = document.getElementById('held-item');
-    const hint = inventory.has('chair') ? '椅子 · 按 G 放下' : itemHint ? `${held.name} · ${itemHint}` : '';
+    const hint = inventory.has('chair') && held?.id !== 'rifle' ? '椅子 · 按 G 放下' : itemHint ? `${held.name} · ${itemHint}` : '';
     if (hintEl && hintEl.textContent !== hint) hintEl.textContent = hint;
   }
 
@@ -1056,7 +1108,7 @@ export function createGame({ document, window, location, performance, requestAni
   }
   const endingPreview = isEndingPath(location.pathname);
   const autoStart = qs.has('test') || qs.has('autostart');
-  const showWakeUp = !spectator && !endingPreview && !autoStart && !resumeCheckpoint && !skipWake;
+  const showWakeUp = !examPreview && !spectator && !endingPreview && !autoStart && !resumeCheckpoint && !skipWake;
   const wakeSequence = createWakeSequence({
     document, camera: R.camera, player, scene: R.scene, teacher: classroomTeacher, friend: level.opening.friend,
     onFinish() {
@@ -1120,7 +1172,7 @@ export function createGame({ document, window, location, performance, requestAni
     if (examPreview) {
       startPlay();
       lockPointer();
-      for (const [id, name] of [['rifle', '突击步枪'], ['golden-hoop', '金箍'], ['monkey-hair', '三根毫毛']]) inventory.add(id, name);
+      for (const [id, name] of [['rifle', '玩具枪'], ['golden-hoop', '金箍'], ['monkey-hair', '三根毫毛']]) inventory.add(id, name);
       const kit = inventory.getState();
       kit.shop.snacks = { chips: 1, cookies: 1, 'spicy-snack': 1 };
       inventory.restore(kit);
@@ -1136,12 +1188,20 @@ export function createGame({ document, window, location, performance, requestAni
   }
 
   startButton.addEventListener('click', beginPlay);
+  // Campus gift controls are intentionally separate from exam.fire and exam.aim.
+  function canUseCampusToy() {
+    return started && !spectator && !exam && !outsideTransition && !endingSequence && !ended &&
+      !dormSequence?.active && !wakeSequence.active && pausedAt === null && !dialogue && !map.isOpen() &&
+      !pendingRecovery && !player.hiddenIn && !player.climbing && inventory.selectedItem()?.id === 'rifle';
+  }
   window.addEventListener('mouseup', e => {
+    if (e.button === 2) toyAimHeld = false;
     if (e.button === 0) examMouseFire = false;
     if (e.button === 2) input.aim = false;
   });
-  canvas.addEventListener('contextmenu', e => { if (exam) e.preventDefault(); });
+  canvas.addEventListener('contextmenu', e => { if (exam || canUseCampusToy()) e.preventDefault(); });
   canvas.addEventListener('mouseleave', () => {
+    if (document.pointerLockElement !== canvas) toyAimHeld = false;
     if (exam && document.pointerLockElement !== canvas) {
       examMouseFire = input.aim = false;
     }
@@ -1149,19 +1209,43 @@ export function createGame({ document, window, location, performance, requestAni
   canvas.addEventListener('mousedown', e => {
     if (revivePromptOpen || pausedAt !== null) return;
     if (started && !ended && !endingSequence && document.pointerLockElement !== canvas && e.button === 0) lockPointer();
-    if (!exam) return;
+    if (!exam) {
+      if (!canUseCampusToy()) return;
+      if (e.button === 2) { toyAimHeld = true; e.preventDefault(); }
+      if (e.button === 0) notify('这是一把玩具枪。');
+      return;
+    }
     if (e.button === 0) examMouseFire = true;
     if (e.button === 2) input.aim = true;
   });
   if (spectator) {
     spectator.position.copy(player.eye);
     spectator.rotation.set(0, player.yaw, 0, 'YXZ');
-    document.getElementById('spectator-hud').classList.add('open');
+    if (qs.get('focus') === 'stranger') {
+      strangerPreviewScene = new THREE.Scene();
+      const model = canteenLady.clone(true);
+      model.position.set(0, 0, 0);
+      model.rotation.set(0, 0, 0);
+      const giftProp = model.getObjectByName('canteen-stranger-gift-prop');
+      if (giftProp) giftProp.visible = false;
+      strangerPreviewScene.add(model);
+      for (const id of ['objective', 'class-countdown', 'dread-wrap', 'inventory', 'crosshair', 'coordinates', 'snack-stock'])
+        document.getElementById(id).style.display = 'none';
+      const floor = new THREE.Mesh(new THREE.BoxGeometry(14, .08, 14),
+        makeInkMaterial({ ink: INK.BLACK, shadeScale: 0, shadeBias: .98 }));
+      floor.position.y = -.049;
+      strangerPreviewScene.add(floor);
+      spectator.position.set(-.88, 1.15, -2.94);
+      spectator.lookAt(0, .93, 0);
+      spectator.rotation.reorder('YXZ');
+      spectator.fov = 46;
+      spectator.updateProjectionMatrix();
+    } else document.getElementById('spectator-hud').classList.add('open');
     startPlay();
   } else if (examPreview) {
     document.getElementById('start-title').textContent = '最后一道题';
     start.classList.add('exam-preview');
-    startButton.textContent = '挑战张三';
+    startButton.textContent = examPreviewMode === 'finish' ? '播放终结演出' : '挑战张三';
   } else if (waitingToResume) {
     document.getElementById('start-title').textContent = `已回到${checkpointName()}`;
     startButton.textContent = '点击继续';
@@ -1452,7 +1536,7 @@ export function createGame({ document, window, location, performance, requestAni
       fadeText('后墙老师转开了，趁现在过去。');
     }
     routeState = backwallRoute.update(dt, input.holdInteract && !office.escorting && player.stunT <= 0);
-    if (exam || endingSequence) return false;
+    if (exam || outsideTransition || endingSequence) return false;
     if (!pendingRecovery && !office.escorting && !frozenPerson('office-teacher-')) office.updateOffice(dt, elapsedPlay);
     office.updateDeskSearch(dt);
     if (!pendingRecovery && legacyDebug && !dialogue && !frozenPerson('teacher-')) classroom.update(dt);
@@ -1460,7 +1544,7 @@ export function createGame({ document, window, location, performance, requestAni
     if (!pendingRecovery && !office.escorting && !encounters.isFrozen('pe-class-friend')) peClassBehavior.update(dt);
     if (!pendingRecovery && !dialogue && !encounters.isFrozen('gate-guard')) updateGuard(dt);
     encounters.update(dt);
-    if (exam || endingSequence) return false;
+    if (exam || outsideTransition || endingSequence) return false;
     updateSearchHud(routeState, office.deskSearching, office.deskProgress, office.deskWindow);
     if (!pendingRecovery && !dialogue && !ended) updateHallway();
     maybeStairFallback();
@@ -1471,11 +1555,19 @@ export function createGame({ document, window, location, performance, requestAni
     fpsFrames++;
     fpsElapsed += elapsed;
     if (fpsElapsed >= 0.5) {
-      fpsEl.textContent = `${Math.round(fpsFrames / fpsElapsed)} FPS`;
+      const label = Math.round(fpsFrames / fpsElapsed) + ' FPS';
+      fpsEl.textContent = R.showPerformance && R.rt
+        ? label + ' · ' + R.rt.width + '×' + R.rt.height + ' · ' + (R.sceneDrawCalls ?? 0) + ' draws'
+        : label;
       fpsFrames = 0;
       fpsElapsed = 0;
     }
+    if (!canUseCampusToy()) { toyAimHeld = false; campusToy.hide(); }
     if (pausedAt !== null) return;
+    if (outsideTransition) {
+      outsideTransition.update(dt);
+      return;
+    }
     if (exam) {
       input.fire = examKeyFire || examMouseFire;
       exam.update(dt, t, input);
@@ -1504,8 +1596,8 @@ export function createGame({ document, window, location, performance, requestAni
     }
     if (spectator) {
       updateSpectator(dt);
-      dutyArea.update(dt);
-      R.render(t, {}, spectator);
+      if (!strangerPreviewScene) dutyArea.update(dt);
+      R.render(t, {}, spectator, strangerPreviewScene ?? R.scene);
       return;
     }
     if (!started) {
@@ -1552,6 +1644,8 @@ export function createGame({ document, window, location, performance, requestAni
     if (pendingRecovery && !ended) die(pendingRecovery);
     if (!ended) updateObjective();
     duty.updatePresentation(ended || dialogue ? 0 : dt);
+    if (canUseCampusToy()) campusToy.update(dt, toyAimHeld);
+    else { toyAimHeld = false; campusToy.hide(); }
     updateCoordinates();
     R.render(t, { hurt: 0, flash: 0, lowHp: 0 });
     input.mouseDX = 0;
@@ -1561,18 +1655,23 @@ export function createGame({ document, window, location, performance, requestAni
   if (endingPreview) playEnding('成功逃离 · 预览');
   last = performance.now();
   coverStartTime = last / 1000;
+  let renderedLastTick = false;
   function tick() {
     requestAnimationFrame(tick);
     const now = performance.now();
     const elapsed = (now - last) / 1000;
     last = now;
+    const before = R.frameSerial;
     step(Math.min(0.05, elapsed), now / 1000, elapsed);
+    const rendered = before !== R.frameSerial && !document.hidden;
+    R.sampleFrame?.(rendered && renderedLastTick ? elapsed : 0);
+    renderedLastTick = rendered;
   }
 
   return {
     start: beginPlay, step, input, choose: chooseDialogue, select: inventory.select,
     getState: () => ({
-      started, ended, exam: exam?.state() ?? null, inventory: inventory.getState(), dread: { value: dream.value, broken: dream.broken }, classroom: classroom.getState(), director: directorBehavior.getState(),
+      started, ended, outsideTransition: outsideTransition?.state() ?? null, exam: exam?.state() ?? null, inventory: inventory.getState(), dread: { value: dream.value, broken: dream.broken }, classroom: classroom.getState(), director: directorBehavior.getState(),
       opening: opening.getState(),
       hallway: { phase: hallwayPhase, checkpoint: rearThreshold.toArray(), friend: friendToilet.getState(), gate: level.hallwayGate?.getState() },
       intel: { friendIntel, zhangsanKnown, zhangsanMet, fallbackUsed, rearWallKnown, dogHoleKnown },

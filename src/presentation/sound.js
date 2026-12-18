@@ -45,6 +45,22 @@ export function createSound(window) {
       tone(85, .48, .080, 'sine', 0, 29);
       tone(149, .21, .031, 'triangle', .019, 47);
       tone(765, .12, .011, 'sawtooth', .036, 103);
+    } else if (name === 'nightmare-air-slash') {
+      tone(270, .32, .035, 'triangle', 0, 48);
+      tone(810, .18, .016, 'sawtooth', .045, 102);
+    } else if (name === 'dharma-reveal') {
+      tone(98, 2.65, .037, 'triangle', 0, 53);
+      tone(196, 2.2, .025, 'sine', .15, 177);
+      tone(392, 1.35, .021, 'sine', .42, 345);
+      tone(784, .81, .009, 'sine', .72, 611);
+    } else if (name === 'dharma-pressure') {
+      tone(72, 1.68, .041, 'sine', 0, 31);
+      tone(143, 1.53, .027, 'triangle', .05, 47);
+    } else if (name === 'dharma-palm') {
+      tone(91, 2, .099, 'sine', 0, 23);
+      tone(220, 1.17, .045, 'triangle', .037, 40);
+      tone(670, .58, .023, 'sawtooth', .041, 70);
+      tone(876, .91, .010, 'sine', .29, 655);
     } else if (name === 'blot') {
       tone(620, 1.2, 0.042, 'triangle', 0, 42);
       tone(83, 1.4, 0.08, 'sine', 0.18, 30);
@@ -56,6 +72,15 @@ export function createSound(window) {
     } else if (name === 'alert') {
       tone(520, 0.11, 0.025, 'square', 0, 390);
       tone(440, 0.13, 0.02, 'square', 0.14, 330);
+    } else if (name === 'outside-street') {
+      tone(82, 2.1, .012, 'triangle', 0, 39);
+      tone(131, 1.35, .007, 'triangle', .26, 75);
+      tone(520, .28, .007, 'sine', .45, 378);
+      tone(454, .2, .005, 'sine', .78, 357);
+    } else if (name === 'outside-shadow') {
+      tone(760, .045, .018, 'square', 0, 165);
+      tone(68, 1.6, .042, 'sine', .035, 26);
+      tone(178, 1.05, .014, 'triangle', .2, 42);
     } else if (name === 'paper') {
       tone(620, 0.07, 0.018, 'triangle', 0, 940);
     } else if (name === 'cut') {

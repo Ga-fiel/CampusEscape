@@ -47,10 +47,12 @@ export function createInventory({ scene, document, level, campus, onPickup = nul
     }
   }
 
-  function add(id, name) {
+  function add(id, name, { equip = false } = {}) {
     const index = slots.indexOf(null);
     if (index === -1) return false;
+    if (id === 'rifle') name = '玩具枪';
     slots[index] = { id, name };
+    if (equip) selected = index;
     renderUI();
     // 同一件东西不重复提示：请假条可以被反复搜出来（抽屉每开一次都 add），
     // 提示只在"这一格从空变成有"的时候弹。
@@ -159,7 +161,7 @@ export function createInventory({ scene, document, level, campus, onPickup = nul
       if (item && Object.hasOwn(snacks, item.id)) {
         snacks[item.id]++;
         slots[i] = null;
-      } else slots[i] = item ? { ...item } : null;
+      } else slots[i] = item ? { ...item, name: item.id === 'rifle' ? '玩具枪' : item.name } : null;
     }
     for (const { shopItem, productKey, setTaken } of items) {
       if (shopItem) setTaken(boughtProducts.has(productKey));
@@ -183,6 +185,8 @@ export function createInventory({ scene, document, level, campus, onPickup = nul
       return true;
     },
     interactables: items.map(item => item.interactable), add, remove,
+    hasSpace: () => slots.includes(null),
+    equip: id => select(slots.findIndex(item => item?.id === id)),
     has: id => slots.some(item => item?.id === id),
     selectedItem: () => slots[selected], replaceSelected, update, select, getState, restore, reset,
   };

@@ -1,6 +1,7 @@
 // Original "Broken Answer Sheet" scenery. These layers never participate in combat.
 import * as THREE from '../../vendor/three/three.module.js';
 import { INK, makeInkMaterial } from './render.js';
+import { buildExamFloorDetail } from './exam-floor-detail.js';
 
 const TAU = Math.PI * 2;
 const ramp = (x, a, b) => THREE.MathUtils.smoothstep(x, a, b);
@@ -22,6 +23,8 @@ const scorePaper = /* glsl */`
 varying vec3 vPos;
 varying vec3 vNormalV;
 uniform vec4 uPlay; // x half-width, z near and far borders, sheet margin
+uniform vec4 uFloorBounds; // min x/z followed by reciprocal world width/depth
+uniform sampler2D uInkDetail;
 float stroke(float v, float width) {
   return 1.0 - smoothstep(width, width + clamp(fwidth(v), 0.001, 0.065), abs(v));
 }
@@ -33,17 +36,24 @@ void main() {
   float rule = stroke(run, 0.012) * (0.27 + 0.35 * margin);
   vec2 q = vec2(dx - uPlay.x - 0.79, (fract(p.y / 1.66) - 0.5) * 1.66);
   float option = stroke(length(q / vec2(1.0, 0.94)) - 0.145, 0.022) * margin;
-  float boundary = stroke(dx - uPlay.x - 0.033, 0.02)
+  // A dark notebook rule marks each of the four actual movement limits.
+  float sideBoundary = stroke(dx - uPlay.x, 0.034)
     * step(uPlay.y - 0.09, p.y) * step(p.y, uPlay.z + 0.09);
+  float endBoundary = max(stroke(p.y - uPlay.y, 0.034), stroke(p.y - uPlay.z, 0.034))
+    * step(dx, uPlay.x + 0.09);
+  float boundary = max(sideBoundary, endBoundary);
   vec2 tile = fract((p + vec2(0.0, 0.1)) * 0.5) - 0.5;
   float farGrid = max(stroke(tile.x, 0.003), stroke(tile.y, 0.004))
     * (1.0 - smoothstep(-3.2, 4.3, p.y));
   float rim = stroke(dx - uPlay.w, 0.028);
-  float pigment = max(max(rule * 0.65, option * 0.57), farGrid * 0.57);
-  float shade = mix(0.97, 0.05, pigment);
+  vec3 detail = texture2D(uInkDetail, (p - uFloorBounds.xy) * uFloorBounds.zw).rgb;
+  float etched = max(detail.r * 0.96, detail.g * 0.94);
+  float pigment = max(max(rule * 0.65, option * 0.57), max(farGrid * 0.57, etched));
+  float shade = mix(0.97 - detail.b * 0.18, 0.05, pigment);
   if (boundary > 0.5) shade = 0.05;
   if (rim > 0.58) shade = -1.0;
-  gl_FragColor = vec4(shade, rim > 0.48 ? 2.0 : 0.0, vNormalV.xy);
+  float ink = max(rim, detail.r) > 0.48 ? 2.0 : 0.0;
+  gl_FragColor = vec4(shade, ink, vNormalV.xy);
 }`;
 
 const stormSky = /* glsl */`
@@ -165,8 +175,16 @@ export function createExamWorld(scene, arena, quiet) {
   for (let i = 0; i <= 28; i++) rim.push([W + .57 * (random(i) - .5), farZ + (nearZ - farZ) * i / 28]);
   for (let i = 28; i >= 0; i--) rim.push([-W + .61 * (random(i + 31) - .5), farZ + (nearZ - farZ) * i / 28]);
   const top = polygon(rim.map(([x,z]) => [x,-z])).rotateX(-Math.PI / 2);
+  const floorBounds = { left: -W - .35, right: W + .35, back: farZ, front: nearZ };
+  const detail = buildExamFloorDetail(arena, floorBounds);
   const mPaper = new THREE.ShaderMaterial({ vertexShader: stageVert, fragmentShader: scorePaper,
-    side: THREE.DoubleSide, uniforms: { uPlay: { value: new THREE.Vector4(arena.maxX,arena.minZ,arena.maxZ,W-.64) } } });
+    side: THREE.DoubleSide, uniforms: {
+      uPlay: { value: new THREE.Vector4(arena.maxX,arena.minZ,arena.maxZ,W-.64) },
+      uInkDetail: { value: detail },
+      uFloorBounds: { value: new THREE.Vector4(floorBounds.left, floorBounds.back,
+        1 / (floorBounds.right - floorBounds.left), 1 / (floorBounds.front - floorBounds.back)) },
+    } });
+  mPaper.addEventListener('dispose', () => detail.dispose());
   add(leaf, top, mPaper, 0, -.008, 0);
   add(leaf, top, slate, .23,-.18,-.16).scale.set(1.038,1,1.012);
   add(leaf, top, white, -.36,-.23,.8).scale.set(1.075,1,1.026);

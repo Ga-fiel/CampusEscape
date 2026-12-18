@@ -351,11 +351,6 @@ body:has(#exam.open) > :not(#exam,#c,#pause-menu,#err) { display:none !important
 #exam footer { bottom:0; width:100%; padding:.38em; text-align:center; border-top:1px solid; font-size:.91em }
 #start:not(.exam-preview) .exam-controls,#start.exam-preview .start-controls:not(.exam-controls) { display:none }
 #exam-food:not(:empty)::before { content:'熊二的零食'; display:block; font-size:.85em; letter-spacing:.12em }
-#exam-stamp { display:none; position:absolute; right:16%; top:26%; padding:.08em .42em; border:6px double;
-  color:#b71025; background:#fff7e6d9; font:bold clamp(24px,4.5vw,80px) KaiTi,serif; letter-spacing:.14em;
-  transform:rotate(-14deg); box-shadow:0 0 0 2px #fff7e6 }
-#exam.passed #exam-stamp { display:block; animation:exam-stamp .28s ease-out }
-@keyframes exam-stamp { from { opacity:0; transform:scale(2) rotate(-24deg) } }
 
 /* 终考 · 批注、毫毛与救场。按钮不依赖画布的鼠标锁定。 */
 #exam-veil { position:absolute; inset:0; width:100%; height:100%; pointer-events:none }
@@ -406,7 +401,7 @@ body:has(#exam.open) > :not(#exam,#c,#pause-menu,#err) { display:none !important
   #exam #exam-dialog { bottom:6%; font-size:1.1em }
 }
 @media (prefers-reduced-motion:reduce) {
-  #exam #exam-banter,#exam #exam-stamp { animation:none }
+  #exam #exam-banter { animation:none }
   #exam #exam-trail { transition:none }
 }
 

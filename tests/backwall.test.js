@@ -37,7 +37,20 @@ test('the remaining low wall still supports the original vault exit', () => {
   game.teleport(-71.5, 1.55, 42, Math.PI / 2);
   const state = game.step(0.45, { forward: true, run: true });
   assert.equal(state.ended, null);
-  assert.match(state.exam.route, /后墙 · 翻墙/);
+  assert.equal(state.exam, null);
+  assert.equal(state.outsideTransition.active, true);
+  const atWall = state.player.position;
+  game.keyDown('KeyW');
+  assert.deepEqual(game.step(2).player.position, atWall);
+  game.press('Escape');
+  const paused = game.getState().outsideTransition.time;
+  assert.equal(game.step(1).outsideTransition.time, paused);
+  game.press('Escape');
+  assert.equal(game.press('Enter', true).exam, null);
+  const entered = game.press('Enter');
+  assert.equal(entered.outsideTransition, null);
+  assert.match(entered.exam.route, /后墙 · 翻墙/);
+  assert.deepEqual(game.step(.05).player.position, atWall);
 });
 
 test('the north-wall wire can still be cut and the crawl exit can be used', () => {

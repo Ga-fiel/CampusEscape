@@ -18,7 +18,7 @@ test('an elite alternates a fixed stamp, two separate sweeps, and one traversing
     if(h?.kind==='charge'&&Math.hypot(e.x-x,e.z-z)>.15) oldest=h;
     if(impacts.length===4) break;
   }
-  assert.deepEqual(impacts,[['stamp',0,20,true],['rake',0,15,true],['rake',1,15,true],['charge',0,24,false]]);
+  assert.deepEqual(impacts,[['stamp',0,26,true],['rake',0,19,true],['rake',1,19,true],['charge',0,30,false]]);
   assert.ok(oldest);
   assert.equal(examEliteThreatContains(oldest,4,8),false);
   assert.equal(examEliteThreatContains(oldest,0,8),true);

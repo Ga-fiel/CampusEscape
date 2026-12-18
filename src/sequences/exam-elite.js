@@ -2,9 +2,9 @@ import { EXAM_ARENA as A } from './exam-arena.js';
 
 const clamp = (x,lo,hi) => Math.min(hi,Math.max(lo,x));
 const MOVES = [
-  {kind:'stamp', duration:1.05, damage:20, groundOnly:true, recover:.88},
-  {kind:'rake', duration:.74, damage:15, groundOnly:true, recover:1.02},
-  {kind:'charge', duration:1.08, damage:24, groundOnly:false, recover:1.38},
+  {kind:'stamp', duration:1.05, damage:26, groundOnly:true, recover:.88},
+  {kind:'rake', duration:.74, damage:19, groundOnly:true, recover:1.02},
+  {kind:'charge', duration:1.08, damage:30, groundOnly:false, recover:1.38},
 ];
 const moveOf = kind => MOVES.find(m=>m.kind===kind);
 const easeOut = t => 1 - (1-t)**2;
@@ -20,7 +20,7 @@ function lineTarget(skill,e,p) {
   skill.fromX=e.x; skill.fromZ=e.z;
   // Phase-one paper shades can start in front of the player's walkable strip.
   skill.toX=clamp(x,A.minX+.25,A.maxX-.25);
-  skill.toZ=clamp(z,Math.min(2,A.minZ),A.maxZ-.25);
+  skill.toZ=clamp(z,A.minZ+.25,A.maxZ-.25);
   skill.x=skill.toX; skill.z=skill.toZ;
 }
 

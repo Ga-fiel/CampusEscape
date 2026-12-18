@@ -43,12 +43,13 @@ function element() {
     addEventListener(type, fn) { listeners.set(type, fn); },
     // 探针专用：模拟点击。
     click() { listeners.get('click')?.(); },
+    dispatchEvent(event) { listeners.get(event.type)?.(event); },
     requestPointerLock() {},
   };
   return node;
 }
 
-export function createHeadlessGame({ search = '', resumeCheckpoint, onRestoreCheckpoint, seed, sessionStorage } = {}) {
+export function createHeadlessGame({ search = '', pathname = '/', resumeCheckpoint, onRestoreCheckpoint, seed, sessionStorage } = {}) {
   const elements = new Map();
   const document = {
     getElementById(id) {
@@ -90,7 +91,7 @@ export function createHeadlessGame({ search = '', resumeCheckpoint, onRestoreChe
     scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(74, 1280 / 720, 0.1, 1000),
     post: { uniforms: { uHatch: { value: 1 }, uDebug: { value: 0 } } }, render() {},
   };
-  const game = createGame({ document, window, location: { search, reload() {} }, resumeCheckpoint, onRestoreCheckpoint, seed,
+  const game = createGame({ document, window, location: { search, pathname, reload() {} }, resumeCheckpoint, onRestoreCheckpoint, seed,
     performance: { now: () => now }, requestAnimationFrame() {},
     setTimeout: (fn, ms) => schedule(fn, ms), clearTimeout: unschedule,
     setInterval: (fn, ms) => schedule(fn, ms, true), renderer });
@@ -111,6 +112,8 @@ export function createHeadlessGame({ search = '', resumeCheckpoint, onRestoreChe
     document,
     // 探针专用：暴露渲染器里的 scene，方便检查动态物体（比如搜捕时那条黄线）。
     scene: renderer.scene,
+    camera: renderer.camera,
+    mouseUp(button) { for (const fn of keyListeners.get('mouseup') || []) fn({ button }); },
     // 探针专用：碰撞体世界。合并几何反查不到"哪块盒子在挡人"时，
     // 只能靠碰撞体列表定位（用户报"这里有个莫名其妙的立方体"就是这么查的）。
     world: game.world,

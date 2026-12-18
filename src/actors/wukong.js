@@ -27,7 +27,7 @@ function stroke(parent, material, points, width) {
   return part(parent, new THREE.TubeGeometry(curve, 24, width, 6), material);
 }
 
-export function buildWukong(scene, position, yaw) {
+export function buildWukong(scene, position, yaw, { standing = false } = {}) {
   const group = joint(scene, position.x, position.y, position.z);
   group.name = 'wukong';
   group.rotation.y = yaw;
@@ -71,10 +71,23 @@ export function buildWukong(scene, position, yaw) {
     stroke(knot, sash, [[0, 0, 0], [side * 0.15, 0.06, 0.10], [side * 0.31, -0.018, 0.15], [side * 0.46, -0.085, 0.29]], 0.032);
     return knot;
   });
+  const legs = [];
   for (const side of [-1, 1]) {
-    const leg = ellipse(rider, trouser, side * 0.165, 0.04, -0.10, 0.233, 0.109, 0.145);
-    leg.rotation.y = side * 0.65;
-    ellipse(rider, ink, side * 0.105, 0.018, -0.23, 0.127, 0.081, 0.094).rotation.y = -side * 0.40;
+    if (standing) {
+      const hip = joint(rider, side * 0.125, -0.045, 0.025);
+      hip.name = side < 0 ? 'wukong-left-hip' : 'wukong-right-hip';
+      ellipse(hip, trouser, 0, -0.139, 0, 0.102, 0.177, 0.109);
+      const knee = joint(hip, 0, -0.315, 0);
+      ellipse(knee, trouser, 0, -0.126, 0.012, 0.084, 0.167, 0.086);
+      ellipse(knee, bronze, 0, -0.077, -0.056, 0.08, 0.09, 0.04);
+      ellipse(knee, gold, 0, -0.232, 0.016, 0.088, 0.021, 0.088);
+      ellipse(knee, ink, 0, -0.287, -0.044, 0.092, 0.074, 0.140);
+      legs.push({ hip, knee, side });
+    } else {
+      const leg = ellipse(rider, trouser, side * 0.165, 0.04, -0.10, 0.233, 0.109, 0.145);
+      leg.rotation.y = side * 0.65;
+      ellipse(rider, ink, side * 0.105, 0.018, -0.23, 0.127, 0.081, 0.094).rotation.y = -side * 0.40;
+    }
     ellipse(torso, bronze, side * 0.244, 0.41, 0.004, 0.132, 0.088, 0.145).rotation.z = -side * 0.25;
     stroke(torso, gold, [[side * 0.20, 0.44, -0.132], [side * 0.30, 0.43, -0.120], [side * 0.349, 0.39, -0.065]], 0.020);
   }
@@ -180,5 +193,20 @@ export function buildWukong(scene, position, yaw) {
     }
   }
   update(0);
-  return { group, update };
+  if (!standing) return { group, update };
+
+  // The exam can pose the original ink figure without using its campus idle.
+  group.name = 'exam-standing-wukong';
+  cloud.name = 'wukong-cloud';
+  cloud.visible = false;
+  function dispose() {
+    const assets = new Set();
+    group.traverse(o => {
+      if (o.geometry && o.geometry !== orb) assets.add(o.geometry);
+      if (o.material) assets.add(o.material);
+    });
+    for (const asset of assets) asset.dispose();
+    group.removeFromParent();
+  }
+  return { group, update, joints: { rider, torso, head, arm, fore, brace, staff, legs }, dispose };
 }

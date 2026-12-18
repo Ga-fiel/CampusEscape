@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHeadlessGame } from '../src/app/headless.js';
 import { EXAM_ARENA, EXAM_DODGE, EXAM_JUMP } from '../src/sequences/exam-arena.js';
+import { EXAM_FINISHER_LIFT_DURATION, EXAM_RESCUE_BEATS, EXAM_RESCUE_DURATION, EXAM_DHARMA_SCALE, strikes, counterWindows, nightmareMonologue, examCinematicBoss } from '../src/sequences/exam-cinematic-timeline.js';
 import { aimExamAt, examCameraPose, examCombatFov, examLookSensitivity, projectExamTarget, updateExamLook } from '../src/sequences/exam-look.js';
 
 const FRAME = 0.05;
@@ -43,14 +44,20 @@ function until(game, predicate, seconds, label, control = () => ({})) {
 function preview() {
   const game = createHeadlessGame({ search: '?boss', seed: 42 });
   game.start();
+  assert.equal(game.getState().outsideTransition, null, 'the direct boss preview bypasses the wall cutscene');
   return game;
 }
 
 function leaveOverWall() {
   const game = createHeadlessGame({ search: '?test&x=-71.5&y=1.55&z=42', seed: 42 });
   game.teleport(-71.5, 1.55, 42, Math.PI / 2);
-  game.step(0.45, { forward: true, run: true });
-  game.step(0.8, idle);
+  const outside = game.step(0.45, { forward: true, run: true });
+  assert.equal(outside.exam, null);
+  assert.equal(outside.outsideTransition.active, true);
+  assert.equal(game.step(7, idle).exam, null, 'shadow sequence precedes the exam');
+  const examArrival = game.step(4.15, idle);
+  assert.equal(examArrival.outsideTransition, null);
+  assert.equal(examArrival.exam.route, '后墙 · 翻墙');
   return game;
 }
 
@@ -63,7 +70,7 @@ function firstWave(game) {
 }
 
 function clearFirst(game) {
-  return until(game, s => s.boss < s.maxBoss, 6, 'the first summon must advance the exam',
+  return until(game, s => s.boss < s.maxBoss, 12, 'the first summon must advance the exam',
     s => aim(s, targetMinion(s)));
 }
 
@@ -95,6 +102,19 @@ test('exam preview supplies optional items, pauses their effects, and preserves 
   assert.equal(healed.inventory.shop.snacks.cookies, 0);
 });
 
+test('arrival thought acknowledges only a held toy that becomes heavier in the exam', () => {
+  const equipped = createHeadlessGame({ pathname: '/boss', seed: 42 });
+  equipped.start();
+  equipped.step(.8);
+  assert.equal(hud(equipped, 'arrival-thought').hidden, false);
+  assert.equal(hud(equipped, 'arrival-thought').textContent, '手中的玩具枪似乎变得更重了');
+  assert.ok(Number(hud(equipped, 'arrival-thought').style.opacity) > .95);
+  equipped.step(3.4);
+  assert.equal(hud(equipped, 'arrival-thought').hidden, true);
+  const penOnly = leaveOverWall();
+  penOnly.step(1.2);
+  assert.equal(hud(penOnly, 'arrival-thought').hidden, true);
+});
 test('a real red mark lands just once; a surviving orb stuns before the next telegraph', () => {
   const game = preview();
   firstWave(game);
@@ -155,7 +175,7 @@ test('view yaw steers movement and the space dodge without changing the arena bo
   const directed = game.step(0.31, idle).exam;
   assert.ok(Math.abs(directed.x - turned.x) < 0.1, 'held W steers the queued dodge toward the facing');
   assert.ok(Math.abs(directed.z - turned.z) < 1e-6);
-  const boundary = game.step(3, { ...idle, forward: true, run: true }).exam;
+  const boundary = game.step(4, { ...idle, forward: true, run: true }).exam;
   assert.equal(boundary.x, EXAM_ARENA.minX);
   assert.ok(Math.abs(boundary.z - turned.z) < 1e-6);
 });
@@ -166,8 +186,11 @@ test('a timed dodge at the actual mark impact awards one counter, not an extra l
   clearFirst(game);
   const warned = until(game, s => s.attack === 'ring' && s.hazard.elapsed >= 2.94, 10, 'last instant before the mark');
   const h = warned.hazard;
+  const untilImpact = h.duration - h.elapsed;
+  game.step(Math.max(0, untilImpact - .018), idle);
   game.press('ShiftLeft');
-  const dodged = until(game, s => s.hazard?.phase === 'impact', 0.2, 'one impact frame');
+  const dodged = game.step(.026, idle).exam;
+  assert.equal(dodged.hazard?.phase, 'impact');
   assert.ok(Math.hypot(dodged.x - h.x, dodged.z - h.z) < h.radius, 'the dodge protected an otherwise real hit');
   assert.equal(dodged.hp, warned.hp);
   assert.equal(dodged.lives, warned.lives);
@@ -225,7 +248,7 @@ test('three revivals require confirmation; a fourth defeat triggers rescue witho
   const paused = game.press('Escape').exam;
   assert.deepEqual(game.step(3).exam, paused);
   game.press('Escape');
-  const result = game.step(12);
+  const result = game.step(EXAM_RESCUE_DURATION + 2);
   assert.equal(result.exam, null);
   assert.match(result.ended, /成功逃离 · 试演/);
   assert.equal(game.step(3).ended, result.ended);
@@ -296,7 +319,7 @@ test('every shade materializes before it can act, including the independent back
   assert.ok(stillForming.enemies[0].spawnProgress > raw.spawnProgress);
   assert.equal(stillForming.aimTarget?.protected, true);
   clearFirst(game);
-  const eliteWave = until(game, s => s.enemies.some(e => e.id === 'e5'), 28, 'an elite emerges independently', s => {
+  const eliteWave = until(game, s => s.enemies.some(e => e.id === 'e5'), 45, 'an elite emerges independently', s => {
     const small = s.targets.find(t => t.kind !== 'boss' && t.kind !== 'orb' && t.kind !== 'backwall');
     return small ? aim(s, small) : {};
   });
@@ -330,6 +353,9 @@ test('the second-chapter preview grows visibly, and Space jumps the expanding fo
 
   const windup = until(game, s => s.attack === 'stomp', 6, 'giant lifts its foot');
   const base = windup.hazard;
+  assert.equal(base.radius, 4.8, 'the close stomp and its warning keep the same size');
+  assert.equal(base.outerRadius, 13.2, 'the outer wave now covers the larger marked radius');
+  assert.ok(base.waveDuration > 1.5, 'wider wave is given time to travel');
   const farther = until(game, s => Math.hypot(s.x - base.x, s.z - base.z) >= base.radius + 1.25,
     1.2, 'retreat to the wave band', () => ({ back: true }));
   assert.ok(Math.hypot(farther.x - base.x, farther.z - base.z) < base.outerRadius - 0.5);
@@ -389,35 +415,43 @@ test('pen-only escape exhausts a finite first bar, baits the second and triggers
   });
   assert.deepEqual([...seen], ['stomp', 'sweep', 'grab']);
   assert.ok(miss.recovery > 0);
-  const finish = until(game, s => s.phase === 'finisher', 38, 'one-third threshold', s => {
+  const finish = until(game, s => s.phase === 'finisher', 45, 'ten percent threshold', s => {
     assert.equal(s.phase, 'fight');
-    assert.ok(s.boss > 80);
+    assert.ok(s.boss > 24);
     return aim(s, s.targets.find(t => t.id === 'boss'));
   });
-  assert.equal(finish.boss, 80);
+  assert.equal(finish.boss, 24);
   assert.equal(finish.lives, 0);
   assert.equal(finish.hazard, null);
   assert.equal(finish.enemies.length, 0);
   assert.ok(second.lives > 0, 'forced rescue must be exercised with unspent lives');
   const rescue = until(game, s => s.phase === 'rescue', 4, 'cinematic, not a retry', s => {
     assert.equal(s.phase, 'finisher');
-    assert.equal(s.boss, 80);
+    assert.equal(s.boss, 24);
     return { fire: true };
   });
   assert.equal(rescue.lives, 0);
-  assert.equal(rescue.boss, 80);
+  assert.equal(rescue.boss, 24);
   assert.equal(rescue.rescueReason, 'finisher');
   assert.equal(hud(game, 'revive').hidden, true);
-  game.step(3, idle);
+  game.step(1.83 - view(game).clock, idle);
   assert.match(hud(game, 'line').textContent, /大圣/);
-  game.step(0.9);
+  assert.equal(hud(game, 'speaker').textContent, '你');
+  game.step(2.48 - view(game).clock, idle);
   assert.match(hud(game, 'line').textContent, /我们会再见面的/);
-  const preImpact = game.step(2.9);
+  assert.equal(hud(game, 'speaker').textContent, '大圣');
+  for (const cue of nightmareMonologue) {
+    const time = cue.start + .25, expected = cue.text;
+    game.step(time - view(game).clock, idle);
+    assert.equal(hud(game, 'speaker').textContent, '张三');
+    assert.equal(hud(game, 'line').textContent, expected);
+  }
+  const preImpact = game.step(EXAM_RESCUE_BEATS.palmImpact - .1 - view(game).clock);
   assert.equal(preImpact.exam.phase, 'rescue');
-  assert.equal(preImpact.exam.boss, 80);
+  assert.equal(preImpact.exam.boss, 24);
   assert.equal(preImpact.ended, null);
   assert.equal(game.step(0.35).exam.boss, 0);
-  const passing = until(game, s => s.phase === 'pass', 2, 'gold fades before the ending');
+  const passing = until(game, s => s.phase === 'pass', 3, 'gold fades before the ending');
   assert.equal(passing.boss, 0);
   assert.equal(game.getState().ended, null);
   const result = game.step(3);
@@ -428,6 +462,110 @@ test('pen-only escape exhausts a finite first bar, baits the second and triggers
   assert.match(game.document.getElementById('victory-stats').textContent, /回档 0 次/);
   assert.match(game.document.getElementById('victory-memory').textContent, /风/);
   assert.equal(game.step(12).ended, result.ended);
+});
+
+test('cinematic keeps six directional replies and palm contact after Zhang San speaks', () => {
+  assert.deepEqual(strikes.map(s => s.direction), ['front', 'back', 'left', 'top', 'right', 'front']);
+  assert.deepEqual(strikes.map(s => s.hit), EXAM_RESCUE_BEATS.combo);
+  assert.deepEqual(strikes.filter(s => s.counter).map(s => s.direction), ['front', 'back', 'left', 'top', 'right', 'front']);
+  assert.ok(EXAM_RESCUE_BEATS.releaseHit < strikes[0].start);
+  assert.ok(strikes.at(-1).end < EXAM_RESCUE_BEATS.dharmaStart);
+  assert.ok(EXAM_RESCUE_BEATS.finalLineStart < EXAM_RESCUE_BEATS.palmImpact);
+  assert.ok(EXAM_RESCUE_BEATS.palmImpact < EXAM_RESCUE_BEATS.finalLineEnd);
+  assert.ok(EXAM_RESCUE_BEATS.palmImpact < EXAM_RESCUE_DURATION);
+  assert.equal(EXAM_DHARMA_SCALE, 10);
+  assert.equal(EXAM_RESCUE_BEATS.palmImpact - EXAM_RESCUE_BEATS.dharmaStart, 10);
+  assert.deepEqual(nightmareMonologue.map(x => x.text), ['是你....', '哈哈，好啊', '那恭喜你了']);
+  const poseAt = clock => examCinematicBoss({phase:'rescue', rescueReason:'finisher', clock});
+  for (const window of counterWindows) {
+    const reply = poseAt(window.slash);
+    assert.ok(Math.abs(reply.counter - window.power) < .01);
+    assert.equal(reply.counterDirection, window.direction);
+    assert.ok(reply.step > .45 && reply.stepTravel > .5);
+    const missed = poseAt(window.stop + .065);
+    assert.ok(missed.search > .24);
+    assert.equal(missed.counter, 0);
+  }
+  assert.equal(poseAt(strikes.at(-1).hit).kneel, 0);
+  assert.equal(poseAt(EXAM_RESCUE_BEATS.dharmaStart).kneel, 1);
+  assert.ok(poseAt(counterWindows[1].slash).turn < -2.2);
+  assert.equal(poseAt(EXAM_RESCUE_BEATS.finalLineStart + 2).lookUp, 1);
+  assert.equal(poseAt(EXAM_RESCUE_BEATS.palmImpact - .02).collapse, 0);
+  assert.ok(poseAt(EXAM_RESCUE_BEATS.palmImpact + .2).collapse > 0);
+  for (const [i,strike] of strikes.entries()) {
+    const pose = poseAt(strike.counterAt);
+    assert.ok(pose.counter > 0);
+    assert.equal(pose.counterSide, counterWindows[i].side);
+  }
+});
+test('direct boss routes start combat without old intro; finish route starts at the locked bar', () => {
+  for (const [search, chapter, maxBoss] of [['', 1, 120], ['?phase=2', 2, 240]]) {
+    const game = createHeadlessGame({ pathname: '/boss', search, seed: 92 });
+    game.start();
+    const state = view(game);
+    assert.equal(state.phase, 'fight');
+    assert.equal(state.chapter, chapter);
+    assert.equal(state.maxBoss, maxBoss);
+    assert.equal(state.boss, maxBoss);
+    assert.equal(state.ammo, 24);
+  }
+  const preview = createHeadlessGame({ pathname: '/boss/', search: '?phase=finish', seed: 92 });
+  preview.start();
+  const finish = preview.step(.03).exam;
+  assert.equal(finish.phase, 'finisher');
+  assert.equal(finish.boss, 24);
+  const lifted = preview.step(1).exam;
+  assert.equal(lifted.phase, 'finisher');
+  assert.ok(examCinematicBoss(lifted).lift > 0);
+  assert.equal(until(preview, s => s.phase === 'rescue', EXAM_FINISHER_LIFT_DURATION + .2, 'lift ends in rescue').phase, 'rescue');
+  assert.equal(until(preview, s => s.phase === 'pass', EXAM_RESCUE_DURATION + .3, 'rescue ends in victory').phase, 'pass');
+});
+test('V5 floor is roughly five times larger and has no internal walking clamps', () => {
+  const oldArea = 28 * (20 - 5.7);
+  const area = (EXAM_ARENA.maxX-EXAM_ARENA.minX) * (EXAM_ARENA.maxZ-EXAM_ARENA.minZ);
+  assert.ok(Math.abs(area / oldArea - 5) < .03);
+  const game = preview();
+  firstWave(game);
+  // Drive straight through former bounds, then stop at the actual boundary.
+  const rear = game.step(4, { ...idle, back: true }).exam;
+  assert.equal(rear.z, EXAM_ARENA.maxZ);
+  assert.ok(rear.z > 20);
+  const front = game.step(6, { ...idle, forward: true }).exam;
+  assert.equal(front.z, EXAM_ARENA.minZ);
+  assert.ok(front.z < 5.7);
+});
+
+test('rifle reloads automatically at zero, ignores an extra R and still supports early manual reload', () => {
+  const game = preview();
+  assert.equal(firstWave(game).ammo, 24);
+  assert.equal(game.press('KeyR').exam.reloadTime, 0, 'the full magazine is not reloaded');
+  game.keyDown('KeyF');
+  const empty = until(game, s => s.ammo === 0, 4.0, 'last shot starts reload');
+  game.keyUp('KeyF');
+  assert.equal(empty.shotSerial, 24);
+  assert.ok(empty.reloadTime > 1.25);
+  assert.equal(game.press('KeyR').exam.reloadTime, empty.reloadTime, 'manual R does not restart the automatic reload');
+  game.keyDown('KeyF');
+  const blocked = game.step(.55, idle).exam;
+  assert.equal(blocked.shotSerial, 24, 'holding fire cannot shoot during reload');
+  assert.equal(blocked.ammo, 0);
+  const resumed = game.step(blocked.reloadTime + .18, idle).exam;
+  game.keyUp('KeyF');
+  assert.ok(resumed.shotSerial > 24 && resumed.ammo < 24, 'held trigger resumes after reload');
+  const partiallyUsed = game.press('KeyR').exam;
+  assert.ok(partiallyUsed.reloadTime > 1.25);
+  assert.equal(game.step(1.45, idle).exam.ammo, 24, 'manual refill does not deplete reserve');
+});
+
+test('V5 rifle hits for half its old base damage and keeps 40 percent of the old upward kick', () => {
+  const game = preview();
+  firstWave(game);
+  const ready = until(game, s => !s.enemies[0]?.spawnProtected, 2, 'first shade becomes targetable');
+  const before = ready.enemies[0].hp;
+  const after = tick(game, aim(ready, targetMinion(ready)));
+  assert.ok(Math.abs(before - after.enemies[0].hp - .90) < 1e-8);
+  assert.ok(Math.abs(after.recoilPitch - .0092) < 1e-8);
+  assert.equal(after.ammo, ready.ammo - 1);
 });
 
 test('map shows only the next requested errand, then follows the selected route', () => {

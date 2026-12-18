@@ -105,9 +105,20 @@ export function createExamShotFX(scene, camera, rifle) {
     const dt=Number.isFinite(priorTime)?Math.min(.05,Math.max(0,time-priorTime)):1/60;
     priorTime=time; poseClock+=dt;
     const fighting=s.phase==='fight';
-    mounted.visible=particles.visible=fighting;
+    particles.visible=fighting;
+    mounted.visible=fighting;
     if (!fighting) {
       if(phase==='fight') { slots.forEach(p=>{p.age=4;invisible(p);}); kickAge=9; }
+      // Briefly lift the now-heavy prop into view before the controlled fight begins.
+      // No firing effects or ammo logic run during this first-person story beat.
+      if (rifle && s.phase==='intro' && s.arrivalAge>.27 && s.arrivalAge<4.35) {
+        const p=THREE.MathUtils.smoothstep(s.arrivalAge,.27,1.29)*(1-THREE.MathUtils.smoothstep(s.arrivalAge,3.5,4.35));
+        const zoom=Math.tan(camera.fov*Math.PI/360)/Math.tan(70*Math.PI/360);
+        mounted.visible=true;
+        mounted.position.set(Math.min(camera.aspect*.23,.267)*zoom,(-.61+.35*p)*zoom,-.59);
+        mounted.rotation.set(-.25+.38*p,-.14,-.16+.074*p);
+        flash.visible=false;
+      }
       phase=s.phase; return;
     }
     phase=s.phase;
@@ -124,11 +135,14 @@ export function createExamShotFX(scene, camera, rifle) {
     mounted.position.set((Math.min(camera.aspect*.23,.27)*(1-ads)+ads*(rifle?0:.022)+(s.swayX||0)*.45*sway)*zoom,
       (-.245+ads*.139+drive*bob*.019*sway+(s.swayY||0)*.22*sway-dashMotion*.121)*zoom,
       -.55+pulse*(rifle?.12:.175)+dashMotion*.07);
-    mounted.rotation.set(.01+pulse*(rifle?.14:.23)+(s.swayY||0)*.64*sway,-.105*(1-ads)+(s.swayX||0)*.8*sway,
+    mounted.rotation.set(.01+pulse*(rifle?.056:.23)+(s.swayY||0)*.64*sway,-.105*(1-ads)+(s.swayX||0)*.8*sway,
       -.082*(1-ads)+pulse*.13-drive*bob*.02*sway+dashSide*.24*dashMotion);
     mounted.position.x -= dashSide * dashMotion*.095;
     hands.rotation.z = dashSide * dashMotion*.14;
-    bolt.position.z=-.16+pulse*.071;
+    const reload = rifle && s.reloadTime > 0 ? Math.sin(Math.PI * (1 - s.reloadTime / s.reloadDuration)) : 0;
+    mounted.position.y -= reload * .20;
+    mounted.rotation.x -= reload * .36;
+    bolt.position.z=-.16+pulse*.071+reload*.04;
     flash.visible=kickAge<(quiet?.040:.074);
     const size=Math.max(.1,1-kickAge*11)*(quiet?.52:1);
     flash.scale.setScalar(size);

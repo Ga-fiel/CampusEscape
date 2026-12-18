@@ -1,5 +1,7 @@
+import { ammoLabel, combatMessage, updateMessageLane } from '../ui/exam-notebook.js';
 import { createExamStage } from '../presentation/exam-stage.js';
 import { EXAM_ARENA, EXAM_DODGE, EXAM_JUMP } from './exam-arena.js';
+import { EXAM_FINISHER_LIFT_DURATION, EXAM_RESCUE_BEATS, EXAM_RESCUE_DURATION, counterWindows, nightmareMonologue } from './exam-cinematic-timeline.js';
 import { updateExamElite } from './exam-elite.js';
 import { projectExamTarget, stampExamShot, updateExamLook } from './exam-look.js';
 
@@ -7,7 +9,11 @@ const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
 const ease = t => (1 - Math.cos(Math.PI * clamp(t, 0, 1))) / 2;
 const FIRST_BOSS = 120;
 const SECOND_BOSS = 240;
-const LOCK_BOSS = SECOND_BOSS / 3;
+const LOCK_BOSS = SECOND_BOSS * 0.10;
+const EXAM_MAGAZINE = 24;
+const RELOAD_SECONDS = 1.35;
+export const TOY_ARRIVAL_LINE = '手中的玩具枪似乎变得更重了';
+const RESCUE_HITS = [EXAM_RESCUE_BEATS.releaseHit, ...EXAM_RESCUE_BEATS.combo];
 const SECOND_SIZE = 3;
 const ARENA = EXAM_ARENA;
 const DODGE = EXAM_DODGE;
@@ -41,6 +47,12 @@ const ENEMY_WAVE = [
 const PAPER_MOVES = ['ring', 'orb', 'fold'];
 const BODY_MOVES = ['stomp', 'sweep', 'grab'];
 const BANTER = ['就这点能耐吗。', '好熟悉的力量……', '你还是和上次一样，急着交卷。'];
+const FIRST_THOUGHTS = {
+  wave: '先击退靠近的敌人。',
+  ring: '脚下有红圈……先离开这里。',
+  orb: '它在追我。趁它靠近前打碎它。',
+  fold: '纸浪中间有个缺口，从那里过去。',
+};
 const HINTS = {
   ring: '注意脚下的红圈，小心别被命中了。',
   orb: '注意集中火力击毁来袭的火球。',
@@ -50,7 +62,7 @@ const HINTS = {
 };
 const CONTROL_HINT = 'WASD 移动　/　Shift 闪避　/　空格 跳跃　/　右键开镜　/　左键或 F 连发';
 
-export function createFinalExam({ document, renderer, student, inventory, sound, route, previewChapter = 1, onPass, onRevivePrompt = () => {} }) {
+export function createFinalExam({ document, renderer, student, inventory, sound, route, previewChapter = 1, previewFinisher = false, directFight = false, onPass, onRevivePrompt = () => {} }) {
   const el = id => document.getElementById('exam-' + id);
   const root = document.getElementById('exam');
   const reviveButton = el('revive');
@@ -59,13 +71,15 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
   const stage = createExamStage(renderer, student, rifle);
   const arrival = ARRIVAL[route];
   const s = {
-    phase: 'intro', chapter: 1, clock: 0, x: 0, y: 0, z: 3, bx: 0, by: 0,
+    phase: 'intro', chapter: 1, clock: 0, arrivalAge: 0, x: 0, y: 0, z: 3, bx: 0, by: 0,
     bossX: 0, bossZ: 0, zoom: 1, bossScale: 1, yaw: 0, pitch: 0, ads: 0, lookActive: false,
     hp: 100, boss: FIRST_BOSS, maxBoss: FIRST_BOSS, trail: FIRST_BOSS, blot: 0, kick: 0, hit: 0, hurt: 0, hitX: 0, hitY: 1.5, hitZ: 0,
     hard: false, attack: null, progress: 0, tx: 0, tz: 0, radius: 0, side: 0,
     hazard: null, enemies: [], move: 0, windup: 0, recovery: 0, grabMiss: false, lastAttack: null,
     shield: 0, hot: 0, freeze: 0, lives: 3, cooldown: 0, protection: 0, stun: 0,
     defeated: 0, rescueReason: null, shotSerial: 0, shotFX: null,
+    ammo: rifle ? EXAM_MAGAZINE : null, magazine: rifle ? EXAM_MAGAZINE : null,
+    reloadTime: 0, reloadDuration: RELOAD_SECONDS, thought: '', thoughtTime: 0,
     dodgeTime: 0, dodgeCooldown: 0, dodgeX: 0, dodgeZ: 0, dodgeProtection: 0, perfectDodge: 0,
     feedback: null, feedbackTime: 0, counterCharges: 0, walkAmount: 0, jumpTime: 0, aimTarget: null,
   };
@@ -90,6 +104,11 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
     notice = duration;
   }
 
+  function think(text, duration = 2.65) {
+    s.thought = text;
+    s.thoughtTime = duration;
+  }
+
   function feedback(kind, point = s, amount = 0) {
     s.feedback = { id: ++feedbackId, kind, x: point.x, y: point.y ?? 0, z: point.z, amount };
     s.feedbackTime = 0.27;
@@ -104,7 +123,10 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
   function switchPhase(phase) {
     s.phase = phase;
     s.clock = 0;
-    if (phase !== 'fight') { s.walkAmount = 0; s.aimTarget = null; }
+    if (phase !== 'fight') {
+      s.walkAmount = 0; s.aimTarget = null; s.reloadTime = 0;
+      s.thought = ''; s.thoughtTime = 0;
+    }
   }
 
   function clearAttack() {
@@ -130,10 +152,10 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
   function startFight() {
     switchPhase('fight');
     Object.assign(s, { x: 0, y: 0, z: 9, zoom: 1.55, bossScale: 1.55, blot: 0.8, lookActive: false });
-    spawnWait = 0.6;
-    next = 0.95;
-    banterAt = 8.5;
-    notify(rifle ? '先击退靠近的敌人，熟悉手里的道具。' : '先用钢笔击退靠近的敌人。', 2.2);
+    spawnWait = 1.35;
+    next = 3.2;
+    banterAt = 15.0;
+
   }
 
   function revive(event) {
@@ -147,7 +169,7 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
       yaw: 0, pitch: 0, ads: 0, recoilPitch: 0, recoilYaw: 0, jumpTime: 0, shotFX: null });
     lastAxes = { lateral: 0, forward: 0 };
     shot = damageGrace = 0;
-    next = s.chapter === 1 ? 1.9 : 2.35;
+    next = s.chapter === 1 ? 3.0 : 2.35;
     spawnWait = Math.max(1.2, spawnWait);
     for (const [i, enemy] of s.enemies.entries()) {
       enemy.windup = 0;
@@ -166,6 +188,12 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
     sound.cue('bell');
   }
 
+  function startReload() {
+    if (!rifle || s.reloadTime > 0 || s.ammo >= s.magazine) return;
+    s.reloadTime = RELOAD_SECONDS;
+    sound.cue('paper');
+  }
+
   function press(code, input) {
     if (s.phase === 'failed' && (code === 'KeyR' || code === 'Enter')) return revive();
     if (s.phase !== 'fight' || s.stun > 0) return;
@@ -173,6 +201,7 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
       if (!s.dodgeCooldown && !s.dodgeTime && !dodgeRequest) dodgeRequest = input ? inputAxes(input) : lastAxes;
       return;
     }
+    if (code === 'KeyR' && rifle) return startReload();
     if (code === 'Space') {
       if (!s.jumpTime && !s.dodgeTime) s.jumpTime = JUMP.duration;
       return;
@@ -181,7 +210,7 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
       clearPressure();
       s.freeze = 2.8;
       s.cooldown = 13;
-      next = 0.65;
+      next = s.chapter === 1 ? 2.55 : 0.65;
       sound.cue('bell');
       return notify('金箍 · 停笔 2.8 秒', 2);
     }
@@ -388,7 +417,7 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
     const base = s.chapter === 1 ? (rifle ? 1.8 : 2.75) : (rifle ? 1.64 : 2.85);
     const counter = s.counterCharges > 0;
     const opening = target.kind === 'boss' && s.grabMiss ? 2.25 : 1;
-    const damage = base * (s.hot ? 2 : 1) * Math.max(opening, counter ? 1.75 : 1);
+    const damage = base * (rifle ? 0.5 : 1) * (s.hot ? 2 : 1) * Math.max(opening, counter ? 1.75 : 1);
     if (counter) { s.counterCharges = 0; sound.cue('exam-counter'); }
     feedback(counter ? 'counter-hit' : target.kind === 'boss' ? 'boss-hit' : 'ink-hit', target, damage);
     Object.assign(s, { hit: 1, hitX: target.x, hitY: target.y, hitZ: target.z });
@@ -396,7 +425,7 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
       s.hazard.hp = Math.max(0, s.hazard.hp - damage);
       if (!s.hazard.hp) {
         clearAttack();
-        next = 1.5;
+        next = 3.05;
         feedback('orb-burst', target);
         sound.cue('cut');
         notify('火球碎了。');
@@ -417,7 +446,7 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
     s.defeated++;
     s.boss = Math.max(0, s.boss - e.maxHp);
     feedback('enemy-down', target, e.maxHp);
-    if (s.defeated === 1) next = 1;
+    if (s.defeated === 1) next = 3.2;
     notify('击退梦影 · 梦魇 −' + e.maxHp, 1.5);
     sound.cue('paper');
     if (!s.boss) beginTransition();
@@ -429,17 +458,26 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
       x: target.x, y: target.y, z: target.z } : null;
     el('aim').classList.toggle('ready', !!target && !target.protected);
     shot = Math.max(0, shot - dt);
+    if (s.reloadTime > 0) {
+      s.reloadTime = Math.max(0, s.reloadTime - dt);
+      if (!s.reloadTime) s.ammo = s.magazine;
+      return;
+    }
+    if (rifle && s.ammo === 0) return startReload();
     if (!input.fire || s.stun || s.dodgeTime || shot > 1e-6) return;
+    if (rifle) s.ammo--;
     shot = rifle ? 0.105 : 0.235;
     // The actual shot uses the current camera centre, before this shot's paper kick.
     stampExamShot(s, target, rifle);
     sound.cue('exam-ink-launch');
     s.kick = 1;
     if (target) hitTarget(target);
+    if (rifle && s.ammo === 0 && s.phase === 'fight') startReload();
   }
 
   function spawnEnemies(dt) {
-    if (s.enemies.length >= 3 || spawnIndex >= ENEMY_WAVE.length) return;
+    const limit = s.defeated < 2 ? 1 : 2;
+    if (s.enemies.length >= limit || spawnIndex >= ENEMY_WAVE.length) return;
     // Hold the heavier summons until the first orb and fold have been introduced.
     if ((spawnIndex > 0 && !s.defeated) || (spawnIndex === 4 && paperIndex < 2) || (spawnIndex === 5 && paperIndex < 3)) return;
     spawnWait -= dt;
@@ -448,7 +486,7 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
     s.enemies.push({ id: 'e' + (++spawnIndex), kind, x, z, speed, hp: maxHp, maxHp,
       windup: 0, cooldown: 0.45, move: 0, spawnProgress: 0, spawnProtected: true,
       spawnDuration: kind === 'backwall' ? 1.10 : 0.78, eliteSkill: null, eliteSequence: 0 });
-    spawnWait = 1.65;
+    spawnWait = 2.30;
     sound.cue('paper');
   }
 
@@ -457,6 +495,7 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
       if (e.spawnProtected) {
         e.spawnProgress = Math.min(1, e.spawnProgress + dt / e.spawnDuration);
         e.spawnProtected = e.spawnProgress < 1;
+        if (!e.spawnProtected && e.id === 'e1') think(FIRST_THOUGHTS.wave);
         e.move = e.windup = 0;
         continue;
       }
@@ -484,7 +523,7 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
         if (e.windup >= 1) {
           e.windup = 0;
           e.cooldown = e.kind === 'backwall' ? 1.85 : 1.55;
-          hurt(e.kind === 'backwall' ? 22 : 15);
+          hurt(e.kind === 'guard' ? 21 : 19);
           if (s.phase !== 'fight') return;
         }
       }
@@ -495,14 +534,15 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
     const kind = PAPER_MOVES[paperIndex % 3];
     const h = { kind, phase: 'telegraph', x: s.x, y: 0, z: s.z, progress: 0, elapsed: 0, duration: 3,
       practice: !!arrival && paperIndex < 3, resolved: false, linger: 0 };
+    if (paperIndex < PAPER_MOVES.length) think(FIRST_THOUGHTS[kind]);
     paperIndex++;
     if (kind === 'ring') h.radius = 1.9;
     if (kind === 'orb') Object.assign(h, { x: s.bossX, y: 1.25, z: s.bossZ + 0.55, radius: 0.52,
-      duration: 8.0, launchDelay: 0.65, hp: 11, maxHp: 11 });
+      duration: Math.max(8, Math.hypot(s.x - s.bossX, s.z - s.bossZ) / 2.65 + 2), launchDelay: 0.65, hp: 11, maxHp: 11 });
     if (kind === 'fold') {
       // The enlarged sheet still offers a reachable gap from either margin.
       const gapX = ARENA.foldGapCenters.reduce((best, x) => Math.abs(x - s.x) < Math.abs(best - s.x) ? x : best);
-      Object.assign(h, { x: 0, z: ARENA.foldStartZ, duration: 4.58,
+      Object.assign(h, { x: 0, z: ARENA.foldStartZ, duration: 5.5,
         gapX, gapWidth: ARENA.foldGapWidth, crossed: false });
     }
     s.hazard = h;
@@ -512,7 +552,7 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
 
   function finishPaperMove(h) {
     clearAttack();
-    next = h.kind === 'orb' ? 2.0 : 1.85;
+    next = h.kind === 'orb' ? 3.5 : 3.05;
   }
 
   function advancePaper(dt, previousZ) {
@@ -536,19 +576,19 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
       h.phase = 'impact';
       feedback('paper-impact', h);
       sound.cue('exam-impact');
-      if (Math.hypot(s.x - h.x, s.z - h.z) <= h.radius) hurt(18, h);
+      if (Math.hypot(s.x - h.x, s.z - h.z) <= h.radius) hurt(23, h);
     } else if (h.kind === 'orb') {
       if (h.elapsed >= h.launchDelay) {
         const dx = s.x - h.x, dz = s.z - h.z;
         const d = Math.hypot(dx, dz);
-        const step = Math.min(d, 2.4 * dt);
+        const step = Math.min(d, 2.65 * dt);
         if (d > 0) { h.x += dx * step / d; h.z += dz * step / d; }
         if (d - step < 0.66) {
           h.resolved = true;
           h.phase = 'impact';
           feedback('paper-impact', h);
           sound.cue('exam-impact');
-          hurt(20, { practice: h.practice, stun: 0.75 });
+          hurt(25, { practice: h.practice, stun: 0.75 });
         }
       }
       if (h.progress >= 1) h.resolved = true;
@@ -561,7 +601,7 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
         if (Math.abs(s.x - h.gapX) > h.gapWidth / 2) {
           feedback('paper-impact', h);
           sound.cue('exam-impact');
-          hurt(19, h);
+          hurt(24, h);
         }
       }
       if (h.progress >= 1) h.resolved = true;
@@ -572,7 +612,7 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
     const kind = BODY_MOVES[bodyIndex++ % 3];
     const h = { kind, phase: 'telegraph', x: s.bossX, y: 0, z: s.bossZ, progress: 0,
       elapsed: 0, duration: 1.46, radius: 4.8, resolved: false, impactTime: 0 };
-    if (kind === 'stomp') Object.assign(h, { outerRadius: 8.3, waveRadius: 4.8, waveCrossed: false, waveDuration: 0.76 });
+    if (kind === 'stomp') Object.assign(h, { outerRadius: 13.2, waveRadius: 4.8, waveCrossed: false, waveDuration: 1.78 });
     if (kind === 'sweep') Object.assign(h, { duration: 1.57, side: s.x >= 0 ? 1 : -1 });
     if (kind === 'grab') Object.assign(h, { duration: 1.83, x: s.x, z: s.z, radius: 2.55, locked: false });
     s.hazard = h;
@@ -583,7 +623,7 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
 
   function chaseBoss(dt) {
     const tx = clamp(s.x * 0.82, ARENA.bossMinX, ARENA.bossMaxX);
-    const tz = clamp(s.z - ARENA.bossStandOff, 0, ARENA.bossMaxZ);
+    const tz = clamp(s.z - ARENA.bossStandOff, ARENA.bossMinZ, ARENA.bossMaxZ);
     const dx = tx - s.bossX, dz = tz - s.bossZ;
     const d = Math.hypot(dx, dz);
     s.move = clamp(d / 0.6, 0, 1);
@@ -630,7 +670,7 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
             Math.min(oldDistance - previousRadius, distance - h.waveRadius) <= 0.11 &&
             Math.max(oldDistance - previousRadius, distance - h.waveRadius) >= -0.11) {
           h.waveCrossed = true;
-          hurt(18, { groundOnly: true });
+          hurt(23, { groundOnly: true });
           if (s.phase !== 'fight') return;
         }
         if (h.impactTime >= h.waveDuration + 0.2) recoverBody(1.08);
@@ -655,16 +695,16 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
     if (h.kind === 'stomp') {
       if (Math.hypot(s.x - h.x, s.z - h.z) < h.radius) {
         h.waveCrossed = true;
-        hurt(25);
+        hurt(31);
       }
     } else if (h.kind === 'sweep') {
-      if (h.side * s.x >= 0) hurt(25);
+      if (h.side * s.x >= 0) hurt(31);
     } else {
       h.missed = Math.hypot(s.x - h.x, s.z - h.z) >= h.radius || s.dodgeProtection > 0;
       if (h.missed) sound.cue('cut');
       // A precise dodge inside the marked area still goes through hurt(),
       // so it can award a genuine one-use counter opportunity.
-      if (Math.hypot(s.x - h.x, s.z - h.z) < h.radius) hurt(30);
+      if (Math.hypot(s.x - h.x, s.z - h.z) < h.radius) hurt(37);
     }
   }
 
@@ -684,26 +724,31 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
       advanceEnemies(dt);
     } else advanceBody(dt, previousX, previousZ);
     if (s.phase !== 'fight') return;
+    s.thoughtTime = Math.max(0, s.thoughtTime - dt);
     banterAt -= dt;
     banterTime = Math.max(0, banterTime - dt);
-    if (s.chapter === 1 && !s.hazard && s.defeated && banterAt <= 0 && notice <= 0) {
+    if (s.chapter === 1 && !s.hazard && !s.thoughtTime && s.defeated && banterAt <= 0 && notice <= 0) {
       banterIndex++;
       banterTime = 2.65;
-      banterAt = 7.1;
+      banterAt = 11.0;
     }
   }
 
   function dialogueForPhase() {
     const { phase, clock } = s;
     if (phase === 'intro') {
-      if (clock < 2.6) return ['张 三', arrival ?? '你还是走到这里了吗'];
-      return ['张 三', arrival ? '你每次都问怎么出去。这次，自己答。' : '好吧，那么打赢我你就能离开了'];
+      if (clock < 2.6) return ['张三', arrival ?? '你还是走到这里了吗'];
+      return ['张三', arrival ? '你每次都问怎么出去。这次，自己答。' : '好吧，那么打赢我你就能离开了'];
     }
     if (phase === 'failed') return ['终考 · 倒下', '还有毫毛。点击复活，或按 R / Enter。'];
-    if (phase === 'transition') return ['梦 魇', '翻页。下一题，我自己来。'];
-    if (phase === 'finisher') return ['梦 魇 · 收卷', '最后一页，不准你答。'];
-    if (phase === 'rescue' && clock >= 2.68 && clock < 3.4) return ['你', '大……大圣？'];
-    if (phase === 'rescue' && clock >= 3.4 && clock < 4.58) return ['大 圣', '小娃娃，我说了，我们会再见面的。'];
+    if (phase === 'transition') return ['张三（梦魇）', '翻页。下一题，我自己来。'];
+    if (phase === 'finisher' && clock < 1.21) return ['张三（梦魇）', '最后一页，不准你答。'];
+    if (phase === 'rescue' && clock >= 1.58 && clock < 2.18) return ['你', '大……大圣？'];
+    if (phase === 'rescue' && clock >= 2.18 && clock < 3.32) return ['大圣', '小娃娃，我说了，我们会再见面的。'];
+    if (phase === 'rescue') {
+      const monologue = nightmareMonologue.find(cue => clock >= cue.start && clock < cue.end);
+      if (monologue) return ['张三', monologue.text, monologue];
+    }
     if (phase === 'pass') return ['', ''];
     return ['', ''];
   }
@@ -713,7 +758,7 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
   function hud() {
     const { phase, clock } = s;
     const playing = phase === 'fight';
-    const meterScene = phase === 'transition' || phase === 'finisher' || (phase === 'rescue' && clock >= 6.8 && clock <= 7.85);
+    const meterScene = phase === 'transition' || (phase === 'rescue' && clock >= EXAM_RESCUE_BEATS.palmImpact && clock < EXAM_RESCUE_BEATS.palmImpact + .55);
     root.classList.toggle('playing', playing);
     root.classList.toggle('meter-scene', meterScene);
     root.classList.toggle('chapter-two', s.chapter === 2);
@@ -724,10 +769,19 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
     root.classList.toggle('red', s.blot > 0.45);
     root.setAttribute('data-phase', phase);
     if (reviveButton) reviveButton.hidden = reviveButton.disabled = phase !== 'failed';
-    const [speaker, line] = dialogueForPhase();
+    const toyThought = el('arrival-thought');
+    const showToyThought = rifle && !previewFinisher && (phase === 'intro' || phase === 'fight')
+      && s.arrivalAge >= .24 && s.arrivalAge < 3.82;
+    toyThought.hidden = !showToyThought;
+    setText(toyThought, showToyThought ? TOY_ARRIVAL_LINE : '');
+    if (showToyThought) toyThought.style.opacity = ease((s.arrivalAge - .24) / .45) * (1 - ease((s.arrivalAge - 3.18) / .64));
+    const [speaker, line, monologue] = dialogueForPhase();
+    root.classList.toggle('dharma-monologue', !!monologue);
     setText(el('speaker'), speaker);
+    el('speaker').hidden = !speaker;
     setText(el('line'), line);
-    el('dialog').style.opacity = phase === 'intro' ? clamp((5.8 - clock) * 3, 0, 1) : 1;
+    el('dialog').style.opacity = phase === 'intro' ? clamp((5.8 - clock) * 3, 0, 1)
+      : monologue ? .32 + .68 * Math.min(ease((clock - monologue.start) / .27), ease((monologue.end - clock) / .32)) : 1;
     el('dialog').style.visibility = line ? '' : 'hidden';
     el('title').textContent = phase === 'transition' ? '换页' : s.chapter === 1 ? '壹  /  梦影' : '贰  /  梦魇';
     el('bar').style.width = (100 * s.boss / s.maxBoss) + '%';
@@ -735,47 +789,51 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
     if (trail) trail.style.width = (100 * s.trail / s.maxBoss) + '%';
     const hairs = el('hairs');
     if (hairs) hairs.textContent = '毫毛　' + '✦ '.repeat(s.lives) + '· '.repeat(3 - s.lives);
-    const banter = el('banter');
-    if (banter) {
-      banter.textContent = playing && !s.hazard && banterTime > 0 ? '梦魇：' + BANTER[(banterIndex - 1) % BANTER.length] : '';
-      banter.style.opacity = String(s.hazard ? 0 : clamp(Math.min((2.65 - banterTime) * 5, banterTime * 2), 0, 1));
-    }
     const warning = el('warn');
     if (!playing) {
       setText(warning, '');
       return;
     }
     const h = s.hazard;
-    el('guide').textContent = CONTROL_HINT;
+    setText(el('guide'), CONTROL_HINT + (rifle ? '　/　打空自动换弹 · R 手动换弹' : ''));
     el('life').style.width = s.hp + '%';
     el('hp').textContent = s.hp + (s.shield ? ' + 护盾' : '');
     el('aim').style.left = '50%';
     el('aim').style.top = '50%';
     el('aim').classList.toggle('hit', s.hit > 0.4);
     const stock = inventory.getState().shop.snacks;
-    el('food').textContent = FOODS.map((id, i) => stock[id] ? '[' + (i + 1) + '] ' + FOOD_NAMES[i] + ' ×' + stock[id] : '').filter(Boolean).join('　');
-    el('weapon').textContent = (rifle ? '突击步枪' : '钢笔') + (s.hot ? '　狂热 ' + Math.ceil(s.hot) + 's' : '') +
-      (hoop ? '　[Q] 金箍 ' + (s.cooldown ? Math.ceil(s.cooldown) + 's' : '打断') : '');
-    if (s.stun) setText(warning, '晕眩 · 稍等片刻');
-    else if (h?.kind === 'stomp' && h.resolved && !h.waveCrossed && h.impactTime < h.waveDuration) {
-      setText(warning, '外圈纸浪来了，按空格跳过去！');
-    } else if (h && !h.resolved) {
-      const hint = h.kind === 'sweep' ? '横扫要来了，离开红色半页！' :
-        h.kind === 'grab' && h.locked ? '落点定住了，躲开那只手！' : HINTS[h.kind];
-      setText(warning, (h.practice ? '试答 · ' : '') + hint);
-    } else if (s.enemies.some(enemy => enemy.eliteSkill?.phase === 'telegraph')) {
-      const skill = s.enemies.find(enemy => enemy.eliteSkill?.phase === 'telegraph')?.eliteSkill;
-      if (skill?.kind === 'charge') setText(warning, '精英冲线 · 侧向离开红线，或按 Shift 闪避。');
-      else setText(warning, '精英地面批改 · 空格跳跃，或走出标记。');
-    } else setText(warning, notice > 0 ? message : s.chapter === 1 ? '击退靠近的敌人吧。' :
-      s.grabMiss ? '手卡住了，趁现在反击。' : '');
+    for (let i=0;i<FOODS.length;i++) {
+      const count=stock[FOODS[i]] || 0;
+      el('snack-'+i).hidden=!count;
+      setText(el('snack-qty-'+i), String(count));
+    }
+    setText(el('weapon'), rifle ? '突击步枪' : '钢笔');
+    setText(el('ammo'), ammoLabel(s.ammo, s.reloadTime));
+    setText(el('gear'), [(s.hot ? '狂热 '+Math.ceil(s.hot)+' 秒' : ''), (hoop ? '[Q] 金箍 · '+(s.cooldown ? Math.ceil(s.cooldown)+' 秒' : '可用') : '')].filter(Boolean).join('　'));
+    let danger='';
+    if(s.stun) danger='晕眩 · 稍等片刻';
+    else if(h?.kind==='stomp' && h.resolved && !h.waveCrossed && h.impactTime<h.waveDuration) danger='外圈纸浪来了，按空格跳过去！';
+    else if(h && !h.resolved) danger=(h.practice?'试答 · ':'')+(h.kind==='sweep'?'移出红区，或在横扫命中前按 Shift 闪避。':h.kind==='grab' && h.locked?'落点定住了，躲开那只手！':HINTS[h.kind]);
+    else {
+      const elite=s.enemies.find(e=>e.eliteSkill?.phase==='telegraph')?.eliteSkill;
+      if(elite) danger=elite.kind==='charge' ? '精英冲线 · 侧向离开红线，或按 Shift 闪避。' : '精英地面批改 · 空格跳跃，或走出标记。';
+    }
+    const msg=combatMessage({danger, notice:notice>0?message:'', thought:s.thoughtTime>0?s.thought:s.grabMiss?'手卡住了，趁现在反击。':'', banter:!s.hazard && banterTime>0?'梦魇：'+BANTER[(banterIndex-1)%BANTER.length]:''});
+    updateMessageLane(warning,msg,msg.kind==='banter'?banterTime:msg.kind==='feedback'?notice:msg.kind==='thought' && s.thoughtTime>0?s.thoughtTime:Infinity);
     el('timer').style.width = (h && !h.resolved ? 100 * (1 - h.progress) : 0) + '%';
   }
 
   function update(dt, time, input = {}) {
     if (disposed) return;
+    if (previewFinisher && s.phase === 'intro') {
+      startFight();
+      Object.assign(s, { chapter: 2, hard: true, boss: LOCK_BOSS, trail: LOCK_BOSS, maxBoss: SECOND_BOSS,
+        x: -1.0, z: 9.75, bossX: 0, bx: 0, bossZ: 4.7, zoom: 1.7, bossScale: 5.1 });
+      beginFinisher();
+    }
     const prior = s.clock;
     s.clock += dt;
+    s.arrivalAge = Math.min(4.2, s.arrivalAge + dt);
     notice = Math.max(0, notice - dt);
     s.feedbackTime = Math.max(0, s.feedbackTime - dt);
     s.hurt = Math.max(0, s.hurt - dt * 2);
@@ -814,28 +872,36 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
         sound.cue('bell');
       }
     } else if (s.phase === 'finisher') {
-      s.blot = 0.8 + 0.2 * ease(s.clock / 1.0);
-      if (prior < 1.05 && s.clock >= 1.05) {
+      s.blot = 0;
+      if (prior < 1.23 && s.clock >= 1.23) {
         s.hp = 0;
-        s.hurt = 1;
         sound.cue('gate');
       }
-      if (s.clock >= 1.58) beginRescue('finisher');
+      if (s.clock >= EXAM_FINISHER_LIFT_DURATION) beginRescue('finisher');
     } else if (s.phase === 'rescue') {
-      if (prior < 2 && s.clock >= 2) sound.cue('cut');
-      if (prior < 7 && s.clock >= 7) {
+      if (prior < EXAM_RESCUE_BEATS.reveal && s.clock >= EXAM_RESCUE_BEATS.reveal) sound.cue('cut');
+      for (const hit of RESCUE_HITS) {
+        if (prior < hit && s.clock >= hit) sound.cue('exam-impact');
+      }
+      for (const counter of counterWindows) {
+        if (prior < counter.slash - .10 && s.clock >= counter.slash - .10) sound.cue('exam-dodge');
+        if (prior < counter.slash && s.clock >= counter.slash) sound.cue('nightmare-air-slash');
+      }
+      if (prior < EXAM_RESCUE_BEATS.combo.at(-1) + .43 && s.clock >= EXAM_RESCUE_BEATS.combo.at(-1) + .43) sound.cue('gate');
+      if (prior < EXAM_RESCUE_BEATS.dharmaStart && s.clock >= EXAM_RESCUE_BEATS.dharmaStart) sound.cue('dharma-reveal');
+      if (prior < EXAM_RESCUE_BEATS.dharmaStart + 4 && s.clock >= EXAM_RESCUE_BEATS.dharmaStart + 4) sound.cue('dharma-pressure');
+      if (prior < EXAM_RESCUE_BEATS.palmImpact - 1.8 && s.clock >= EXAM_RESCUE_BEATS.palmImpact - 1.8) sound.cue('dharma-pressure');
+      if (prior < EXAM_RESCUE_BEATS.palmImpact && s.clock >= EXAM_RESCUE_BEATS.palmImpact) {
         s.boss = s.trail = 0;
         s.hit = 1;
         feedback('rescue-impact', { x: s.bossX, z: s.bossZ });
-        sound.cue('gate');
+        sound.cue('dharma-palm');
       }
-      if (s.clock >= 8.35) {
-        switchPhase('pass');
-      }
+      if (s.clock >= EXAM_RESCUE_DURATION) switchPhase('pass');
     } else if (s.phase === 'pass' && s.clock >= 0.55) {
       disposed = true;
       reviveButton?.removeEventListener?.('click', revive);
-      root.classList.remove('open', 'passed', 'playing', 'meter-scene', 'aiming', 'dodge-ready', 'perfect-dodge');
+      root.classList.remove('open', 'passed', 'playing', 'meter-scene', 'aiming', 'dodge-ready', 'perfect-dodge', 'dharma-monologue');
       stage.dispose();
       onPass();
       return;
@@ -854,5 +920,15 @@ export function createFinalExam({ document, renderer, student, inventory, sound,
       targets: currentTargets() };
   }
 
+  if (directFight && !previewFinisher) {
+    startFight();
+    if (previewChapter === 2) {
+      Object.assign(s, { chapter: 2, hard: true, maxBoss: SECOND_BOSS, boss: SECOND_BOSS, trail: SECOND_BOSS,
+        zoom: 1.7, bossScale: 5.1, bossX: 0, bx: 0, bossZ: 3.2 });
+      next = 2.1;
+      notify('看动作找破绽。胸前红印露出来时，抬头瞄准。', 2.9);
+    }
+    hud();
+  }
   return { press, update, state };
 }

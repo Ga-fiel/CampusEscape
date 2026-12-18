@@ -231,7 +231,10 @@ function buildHall(B, floor) {
 
   let left = -12;
   let roomDoor;
-  const centers = [-10.4, -7.1, -3.65, 0.25, ROOM_DOOR.x];
+  // At floor 4 the adjacent dummy door would straddle the room side wall at x=0.
+  const centers = floor === 4
+    ? [-10.4, -7.1, -3.65, ROOM_DOOR.x]
+    : [-10.4, -7.1, -3.65, 0.25, ROOM_DOOR.x];
   const openingHalfWidth = ROOM_DOOR.width / 2 + DOOR_FRAME_WIDTH;
   const openingHeight = DOOR_HEIGHT + DOOR_FRAME_HEIGHT;
   for (const x of centers) {
